@@ -1,0 +1,25 @@
+# Python / Virtualenvs
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+
+# Packaging / Release artifacts
+build/
+dist/
+*.spec
+*.zip
+
+# Local user config & logs (never commit personal data)
+config.json
+logs/
+*.log
+
+# OS junk & raw working files
+.DS_Store
+Thumbs.db
+raw_videos/
+clips/

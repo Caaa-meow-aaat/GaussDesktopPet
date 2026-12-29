@@ -1,0 +1,807 @@
+"""Pure realistic cat behavior engine (no audio/listener, no human speech bubbles, silky transitions)."""
+
+from __future__ import annotations
+
+import math
+import random
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Optional
+
+PET_SIZE_MAP: dict[str, int] = {
+    "small": 200,
+    "medium": 260,
+    "large": 330,
+}
+
+# Must lift Gauss >= 36px off the taskbar/window before waking her into mid-air dangling & drop landing
+LIFT_THRESHOLD_PX = 36.0
+
+# Snappy desktop gravity paired with 28fps touchdown landing recovery
+DROP_GRAVITY_PX_S2 = 2200.0
+DROP_TERMINAL_VY = 1050.0
+DROP_INITIAL_VY = 160.0
+
+# Petting anti-jitter cooldowns
+PET_STATE_COOLDOWN_SEC = 20.0
+PET_HEART_COOLDOWN_SEC = 1.6
+
+DIRECTED_EDGES: dict[str, list[tuple[str, Optional[str]]]] = {
+    "idle_sit": [
+        ("groom", None),
+        ("meow_alert", None),
+        ("eat", "sit_to_eat"),
+        ("stretch_yawn", None),
+        ("scratch_ear", None),
+        ("belly_loop", "sit_to_belly"),
+        ("bagel_loop", "sit_to_bagel"),
+        ("loaf_loop", "sit_to_loaf"),
+        ("walk_loop", "sit_to_stand"),
+    ],
+    "groom": [("idle_sit", None)],
+    "meow_alert": [("idle_sit", None)],
+    "eat": [("idle_sit", "eat_to_sit"), ("groom", "eat_to_sit")],
+    "stretch_yawn": [("idle_sit", None)],
+    "scratch_ear": [("idle_sit", None)],
+    "belly_loop": [("idle_sit", "belly_to_sit")],
+    "bagel_loop": [("idle_sit", "bagel_to_sit")],
+    "loaf_loop": [("idle_sit", "loaf_to_sit")],
+    "walk_loop": [("idle_sit", "stand_to_sit")],
+    "drag_dangle": [
+        ("fall_air", None),
+        ("idle_sit", None),
+    ],
+    "fall_air": [("idle_sit", "land_to_sit")],
+}
+
+TRANSITION_CLIPS = frozenset(
+    {
+        "sit_to_belly",
+        "belly_to_sit",
+        "sit_to_bagel",
+        "bagel_to_sit",
+        "sit_to_loaf",
+        "loaf_to_sit",
+        "sit_to_stand",
+        "stand_to_sit",
+        "sit_to_eat",
+        "eat_to_sit",
+        "land_to_sit",
+    }
+)
+
+SLEEP_STATES = frozenset({"belly_loop", "bagel_loop", "loaf_loop"})
+ONE_SHOT_ACTIONS = frozenset({"groom", "stretch_yawn", "scratch_ear", "meow_alert"})
+
+
+@dataclass
+class FloatingParticle:
+    kind: str  # "heart" | "zzz"
+    x: float
+    y: float
+    vx: float
+    vy: float
+    age: float = 0.0
+    lifetime: float = 1.6
+
+
+@dataclass
+class Bounds:
+    left: int
+    top: int
+    right: int
+    bottom: int
+
+
+def plan_transition_queue(
+    current_state: str,
+    target_state: str,
+    available_clips: set[str],
+) -> list[str]:
+    """Compute shortest clip sequence (including bridge transitions) from current to target state."""
+    if target_state not in available_clips:
+        return []
+    if current_state == target_state:
+        return [target_state]
+
+    start = current_state if current_state in DIRECTED_EDGES else "idle_sit"
+    if start not in DIRECTED_EDGES:
+        return [target_state]
+
+    queue: deque[tuple[str, list[str]]] = deque([(start, [])])
+    visited: set[str] = {start}
+    while queue:
+        node, path = queue.popleft()
+        for nxt, bridge in DIRECTED_EDGES.get(node, []):
+            if nxt in visited:
+                continue
+            step_clips = list(path)
+            if bridge and bridge in available_clips:
+                step_clips.append(bridge)
+            if nxt == target_state:
+                step_clips.append(target_state)
+                return step_clips
+            if nxt in available_clips or nxt == "idle_sit":
+                visited.add(nxt)
+                queue.append((nxt, step_clips))
+
+    return [target_state]
+
+
+class PetBehaviorController:
+    """Chill real-cat daily rhythm, seamless adaptive crossfades, sleep-safe drag, and anti-jitter petting."""
+
+    def __init__(
+        self,
+        clip_specs: dict[str, dict[str, Any]],
+        screen_bounds: Bounds,
+        sprite_px: int = 260,
+        roam_enabled: bool = True,
+        rng: Optional[random.Random] = None,
+    ) -> None:
+        self.clip_specs: dict[str, dict[str, Any]] = dict(clip_specs) or {
+            "idle_sit": {"frame_count": 1, "fps": 9.0, "loop_mode": "loop", "facing": "left"}
+        }
+        self.screen = screen_bounds
+        self.sprite_px = int(sprite_px)
+        self.roam_enabled = bool(roam_enabled)
+        self.rng = rng or random.Random()
+
+        self.x: float = float(max(screen_bounds.left + 20, screen_bounds.right - sprite_px - 24))
+        self.y: float = float(screen_bounds.bottom - sprite_px + 16)
+        self.vx: float = 0.0
+        self.vy: float = 0.0
+
+        self.state: str = self._pick_valid("idle_sit")
+        self.prev_state: Optional[str] = None
+        self.prev_frame_index: int = 0
+        self.state_fade: float = 1.0
+        self._fade_duration: float = 0.14
+        self._transition_queue: deque[str] = deque()
+        self.clip_time: float = 0.0
+        self.frame_index: int = 0
+        self.facing_right: bool = False
+
+        self._walk_ramp: float = 0.0
+        self._walk_stopping: bool = False
+        self._walk_stop_elapsed: float = 0.0
+        self._walk_stop_target: Optional[str] = None
+
+        self.resting_still: bool = True
+        self.fidget_cooldown: float = self.rng.uniform(12.0, 26.0)
+        self.playing_fidget_cycle: bool = False
+        self._just_woke_up: bool = False
+        self._recently_petted: bool = False
+
+        self.state_timer: float = self.rng.uniform(30.0, 65.0)
+        self.eat_remaining: float = 0.0
+        self.feed_bowl_remaining: float = 0.0
+
+        self.dragging: bool = False
+        self.lifted_during_drag: bool = False
+        self.max_drag_lift_px: float = 0.0
+        self._drag_started_sleeping: bool = False
+        self.falling: bool = False
+
+        self.perch_bounds: Optional[Bounds] = None
+
+        self.breath_phase: float = 0.0
+        self.spring_squash: float = 0.0
+        self.spring_vel: float = 0.0
+
+        self._stroke_accum: float = 0.0
+        self._stroke_decay_timer: float = 0.0
+        self._happy_streak: int = 0
+        self._pet_state_cooldown: float = 0.0
+        self._pet_heart_cooldown: float = 0.0
+
+        self.particles: list[FloatingParticle] = []
+        self._zzz_timer: float = 0.0
+
+    @property
+    def available_clips(self) -> set[str]:
+        return set(self.clip_specs.keys())
+
+    def _pick_valid(self, preferred: str, fallback: str = "idle_sit") -> str:
+        if preferred in self.clip_specs:
+            return preferred
+        if fallback in self.clip_specs:
+            return fallback
+        return next(iter(self.clip_specs))
+
+    def _clip_meta(self, clip_name: str) -> dict[str, Any]:
+        return self.clip_specs.get(
+            clip_name,
+            {"frame_count": 1, "fps": 12.0, "loop_mode": "loop", "facing": "left"},
+        )
+
+    def _is_multi_frame(self, clip_name: str) -> bool:
+        return int(self._clip_meta(clip_name).get("frame_count", 1)) > 1
+
+    def _blend_duration_for(self, from_state: str, to_state: str) -> float:
+        if from_state == "fall_air" and to_state == "land_to_sit":
+            return 0.06
+        if to_state in ("fall_air", "drag_dangle"):
+            return 0.09
+        if (to_state == "eat" and "sit_to_eat" not in self.clip_specs) or (
+            from_state == "eat" and "eat_to_sit" not in self.clip_specs
+        ):
+            return 0.45
+        if from_state in TRANSITION_CLIPS or to_state in TRANSITION_CLIPS:
+            return 0.13
+        return 0.14
+
+    def _enter_clip(self, clip_name: str, blend_duration: Optional[float] = None) -> None:
+        resolved = self._pick_valid(clip_name)
+        if resolved == self.state:
+            return
+        prev = self.state
+        was_sleep = prev in SLEEP_STATES or prev in ("belly_to_sit", "bagel_to_sit", "loaf_to_sit")
+        dur = self._blend_duration_for(prev, resolved) if blend_duration is None else max(0.0, float(blend_duration))
+        if dur > 0.005:
+            self.prev_state = prev
+            self.prev_frame_index = self.frame_index
+            self.state_fade = 0.0
+            self._fade_duration = dur
+        else:
+            self.prev_state = None
+            self.state_fade = 1.0
+            self._fade_duration = 0.14
+
+        self.state = resolved
+        self.clip_time = 0.0
+        self.frame_index = 0
+
+        if resolved == "walk_loop":
+            self._walk_ramp = 0.0
+            self._walk_stopping = False
+            self._walk_stop_elapsed = 0.0
+            self._walk_stop_target = None
+        else:
+            self._walk_stopping = False
+            self._walk_stop_elapsed = 0.0
+            self._walk_stop_target = None
+
+        if resolved in SLEEP_STATES:
+            self.resting_still = True
+            self.playing_fidget_cycle = False
+            self.fidget_cooldown = self.rng.uniform(35.0, 90.0)
+        elif resolved == "idle_sit":
+            self.resting_still = True
+            self.playing_fidget_cycle = False
+            self.fidget_cooldown = self.rng.uniform(14.0, 36.0)
+            if was_sleep:
+                self._just_woke_up = True
+        else:
+            self.resting_still = False
+            self.playing_fidget_cycle = False
+
+    def _begin_planned_transition(self, target_state: str, blend_duration: Optional[float] = None) -> None:
+        resolved = self._pick_valid(target_state)
+        self._transition_queue.clear()
+        plan = plan_transition_queue(self.state, resolved, self.available_clips)
+        if not plan:
+            self._enter_clip(resolved, blend_duration=blend_duration)
+            return
+        first = plan[0]
+        for rest in plan[1:]:
+            self._transition_queue.append(rest)
+        self._enter_clip(first, blend_duration=blend_duration)
+
+    def request_state(self, target_state: str, immediate: bool = False) -> None:
+        resolved = self._pick_valid(target_state)
+        if immediate:
+            self._walk_stopping = False
+            self._walk_stop_target = None
+            self._transition_queue.clear()
+            self._enter_clip(resolved, blend_duration=0.12)
+            return
+
+        if (
+            self.state == "walk_loop"
+            and resolved != "walk_loop"
+            and "stand_to_sit" in self.clip_specs
+            and self._is_multi_frame("walk_loop")
+        ):
+            self._walk_stopping = True
+            self._walk_stop_elapsed = 0.0
+            self._walk_stop_target = resolved
+            return
+
+        self._walk_stopping = False
+        self._walk_stop_target = None
+        self._begin_planned_transition(resolved)
+
+    def floor_y(self) -> float:
+        pad = int(round(self.sprite_px * (16.0 / 260.0)))
+        if self.perch_bounds is not None:
+            return float(self.perch_bounds.top - self.sprite_px + pad)
+        return float(self.screen.bottom - self.sprite_px + pad)
+
+    def horizontal_limits(self) -> tuple[float, float]:
+        margin = int(round(self.sprite_px * 0.12))
+        if self.perch_bounds is not None:
+            left = float(self.perch_bounds.left - margin)
+            right = float(max(left, self.perch_bounds.right - self.sprite_px + margin))
+            return left, right
+        left = float(self.screen.left - margin)
+        right = float(max(left, self.screen.right - self.sprite_px + margin))
+        return left, right
+
+    def update_screen_bounds(self, bounds: Bounds, sprite_px: Optional[int] = None) -> None:
+        self.screen = bounds
+        if sprite_px is not None:
+            old_bottom = self.y + self.sprite_px
+            self.sprite_px = int(sprite_px)
+            self.y = old_bottom - self.sprite_px
+        self._clamp_to_surface()
+
+    def _clamp_to_surface(self) -> None:
+        left, right = self.horizontal_limits()
+        self.x = max(left, min(right, self.x))
+        if not self.dragging and not self.falling:
+            self.y = self.floor_y()
+
+    def set_perch(self, bounds: Optional[Bounds], preserve_state: bool = False) -> None:
+        if bounds is None and self.perch_bounds is not None:
+            self.perch_bounds = None
+            if self.y < self.floor_y() - LIFT_THRESHOLD_PX:
+                self.falling = True
+                self.vy = DROP_INITIAL_VY
+                self._transition_queue.clear()
+                self._enter_clip(self._pick_valid("fall_air", "idle_sit"), blend_duration=0.09)
+            else:
+                self.y = self.floor_y()
+            return
+        self.perch_bounds = bounds
+        if bounds is not None:
+            self.falling = False
+            self.vy = 0.0
+            left, right = self.horizontal_limits()
+            self.x = max(left, min(right, self.x))
+            self.y = self.floor_y()
+            if not (preserve_state and self.state in SLEEP_STATES):
+                self._settle_quietly_on_surface()
+
+    def _choose_sleep_pose(self) -> str:
+        weighted = [
+            ("bagel_loop", 0.55),
+            ("belly_loop", 0.45),
+            ("loaf_loop", 0.25),
+        ]
+        avail = [(s, w) for s, w in weighted if s in self.clip_specs]
+        if not avail:
+            return "idle_sit"
+        poses, weights = zip(*avail)
+        return self.rng.choices(poses, weights=weights, k=1)[0]
+
+    def trigger_feed(self) -> None:
+        self.eat_remaining = 7.5
+        if "eat" in self.clip_specs:
+            self.feed_bowl_remaining = 0.0
+            self.request_state("eat")
+        else:
+            self.feed_bowl_remaining = 7.5
+            self.request_state("groom" if "groom" in self.clip_specs else "idle_sit")
+        self.spawn_particles("heart", count=2)
+
+    def command_action(self, target_state: str) -> None:
+        self.eat_remaining = 0.0
+        self.feed_bowl_remaining = 0.0
+        if target_state == "walk_loop":
+            left, right = self.horizontal_limits()
+            mid = 0.5 * (left + right)
+            self.facing_right = self.x < mid
+            self.state_timer = self.rng.uniform(7.0, 12.0)
+        elif target_state in ONE_SHOT_ACTIONS:
+            self.state_timer = 10.0
+        elif target_state in SLEEP_STATES:
+            self.state_timer = self.rng.uniform(140.0, 320.0)
+        else:
+            self.state_timer = self.rng.uniform(35.0, 75.0)
+        self.request_state(target_state)
+        if target_state == "idle_sit" and self.state == "idle_sit":
+            self.resting_still = False
+            self.playing_fidget_cycle = True
+
+    def _can_pet_switch_state(self) -> bool:
+        return (
+            self._pet_state_cooldown <= 0.0
+            and self.eat_remaining <= 0.0
+            and not self._transition_queue
+            and not self._walk_stopping
+            and self.state in ("idle_sit", "walk_loop")
+        )
+
+    def on_click_pet(self) -> None:
+        self._happy_streak += 1
+        self._recently_petted = True
+        self.impulse_bounce(0.06)
+        if self._pet_heart_cooldown <= 0.0:
+            self.spawn_particles("heart", count=1)
+            self._pet_heart_cooldown = 0.55
+        if self._happy_streak >= 3:
+            self._happy_streak = 0
+            if self._can_pet_switch_state():
+                self._pet_state_cooldown = PET_STATE_COOLDOWN_SEC
+                if self.roam_enabled and "walk_loop" in self.clip_specs and self.rng.random() < 0.15:
+                    self.state_timer = self.rng.uniform(3.0, 5.0)
+                    self.request_state("walk_loop")
+                else:
+                    self.state_timer = self.rng.uniform(120.0, 260.0)
+                    self.request_state(self._choose_sleep_pose())
+
+    def on_mouse_stroke(self, dx: float, dy: float, dt: float) -> bool:
+        if self.dragging or dt <= 0.001:
+            return False
+        dist = math.hypot(dx, dy)
+        speed = dist / dt
+        if 40.0 <= speed <= 1100.0 and dist >= 3.0:
+            self._stroke_accum += dist
+            self._stroke_decay_timer = 0.9
+            self.spring_vel += 0.22
+            if self._stroke_accum >= 280.0:
+                self._stroke_accum = 0.0
+                self._recently_petted = True
+                self.impulse_bounce(0.06)
+                if self._pet_heart_cooldown <= 0.0:
+                    self.spawn_particles("heart", count=2)
+                    self._pet_heart_cooldown = PET_HEART_COOLDOWN_SEC
+                if self._can_pet_switch_state():
+                    self._pet_state_cooldown = PET_STATE_COOLDOWN_SEC
+                    target = self._choose_sleep_pose() if self.rng.random() < 0.70 else "groom"
+                    self.request_state(target)
+                    self.state_timer = self.rng.uniform(90.0, 240.0) if target in SLEEP_STATES else 10.0
+                return True
+        return False
+
+    def start_drag(self) -> None:
+        self.dragging = True
+        self.lifted_during_drag = False
+        self.max_drag_lift_px = 0.0
+        self._drag_started_sleeping = self.state in SLEEP_STATES
+        self.falling = False
+        self.perch_bounds = None
+        self.vx = 0.0
+        self.vy = 0.0
+        self._walk_stopping = False
+        self._walk_stop_target = None
+        if not self._drag_started_sleeping:
+            self._transition_queue.clear()
+
+    def update_drag_position(self, x: float, y: float) -> None:
+        self.x = float(x)
+        self.y = float(y)
+        lift_px = max(0.0, self.floor_y() - self.y)
+        if lift_px > self.max_drag_lift_px:
+            self.max_drag_lift_px = lift_px
+        if lift_px >= LIFT_THRESHOLD_PX and not self.lifted_during_drag:
+            self.lifted_during_drag = True
+            self._transition_queue.clear()
+            self._enter_clip(self._pick_valid("drag_dangle", "fall_air"), blend_duration=0.10)
+
+    def end_drag(self, throw_vx: float = 0.0, snap_to_taskbar: bool = True) -> None:
+        self.dragging = False
+        cur_lift = self.floor_y() - self.y
+
+        if not self.lifted_during_drag and cur_lift < LIFT_THRESHOLD_PX:
+            self.falling = False
+            self.vx = 0.0
+            self.vy = 0.0
+            if snap_to_taskbar:
+                self.y = self.floor_y()
+            left, right = self.horizontal_limits()
+            self.x = max(left, min(right, self.x))
+            if self._drag_started_sleeping or self.state in SLEEP_STATES:
+                return
+            if self.state == "walk_loop":
+                self._settle_quietly_on_surface()
+            return
+
+        if snap_to_taskbar and cur_lift >= 28.0:
+            self.falling = True
+            self.vx = max(-260.0, min(260.0, throw_vx * 0.25))
+            self.vy = DROP_INITIAL_VY
+            self._transition_queue.clear()
+            self._enter_clip(self._pick_valid("fall_air", "drag_dangle"), blend_duration=0.09)
+            return
+
+        self.falling = False
+        self.vx = 0.0
+        self.vy = 0.0
+        if snap_to_taskbar:
+            self.y = self.floor_y()
+        self._settle_quietly_on_surface()
+
+    def _settle_quietly_on_surface(self) -> None:
+        self._transition_queue.clear()
+        self._enter_clip(self._pick_valid("idle_sit"), blend_duration=0.14)
+        self.state_timer = self.rng.uniform(25.0, 65.0)
+
+    def _trigger_landing_sequence(self) -> None:
+        self._transition_queue.clear()
+        self.impulse_bounce(-0.04)
+        if "land_to_sit" in self.clip_specs:
+            self._enter_clip("land_to_sit", blend_duration=0.06)
+            self._transition_queue.append(self._pick_valid("idle_sit"))
+        else:
+            self._enter_clip(self._pick_valid("idle_sit"), blend_duration=0.12)
+        self.state_timer = self.rng.uniform(25.0, 65.0)
+
+    def impulse_bounce(self, delta: float) -> None:
+        self.spring_squash = max(-0.08, min(0.08, self.spring_squash + delta * 0.5))
+
+    def spawn_particles(self, kind: str, count: int = 2) -> None:
+        for _ in range(count):
+            px = self.sprite_px * (0.36 + self.rng.random() * 0.28)
+            py = self.sprite_px * (0.44 + self.rng.random() * 0.10)
+            vx = (self.rng.random() - 0.5) * 24.0
+            vy = -(24.0 + self.rng.random() * 20.0)
+            life = 1.5 + self.rng.random() * 0.6
+            self.particles.append(FloatingParticle(kind=kind, x=px, y=py, vx=vx, vy=vy, lifetime=life))
+        if len(self.particles) > 16:
+            self.particles = self.particles[-16:]
+
+    def walk_speed_px_per_sec(self) -> float:
+        meta = self._clip_meta("walk_loop")
+        play_fps = float(meta.get("fps", 11.5))
+        px_per_frame = 3.73 * (self.sprite_px / 260.0)
+        return px_per_frame * play_fps
+
+    def _advance_clip_frame(self, dt: float) -> bool:
+        meta = self._clip_meta(self.state)
+        fc = int(meta.get("frame_count", 1))
+        fps = max(1.0, float(meta.get("fps", 12.0)))
+        mode = str(meta.get("loop_mode", "loop"))
+
+        if fc <= 1:
+            self.frame_index = 0
+            if self.state in TRANSITION_CLIPS:
+                self.clip_time += dt
+                return self.clip_time >= 0.20
+            return False
+
+        if self.state in SLEEP_STATES or self.state == "idle_sit":
+            if self.resting_still and not self.playing_fidget_cycle:
+                self.frame_index = 0
+                self.fidget_cooldown -= dt
+                if self.fidget_cooldown <= 0.0:
+                    self.resting_still = False
+                    self.playing_fidget_cycle = True
+                    self.clip_time = 0.0
+                return False
+
+            self.clip_time += dt
+            raw_frame = int(self.clip_time * fps)
+            if raw_frame >= fc:
+                self.frame_index = 0
+                self.clip_time = 0.0
+                self.playing_fidget_cycle = False
+                self.resting_still = True
+                if self.state in SLEEP_STATES:
+                    self.fidget_cooldown = self.rng.uniform(40.0, 95.0)
+                else:
+                    self.fidget_cooldown = self.rng.uniform(16.0, 40.0)
+                return False
+            self.frame_index = raw_frame
+            return False
+
+        if self.state == "eat" and 0.0 < self.eat_remaining < 0.55:
+            slow_factor = 0.40 + 0.60 * (self.eat_remaining / 0.55)
+            self.clip_time += dt * slow_factor
+        else:
+            self.clip_time += dt
+        raw_frame = int(self.clip_time * fps)
+
+        if mode == "once" or self.state in ONE_SHOT_ACTIONS:
+            if raw_frame >= fc:
+                self.frame_index = fc - 1
+                return True
+            self.frame_index = raw_frame
+            return False
+
+        if mode == "pingpong":
+            span = max(1, 2 * fc - 2)
+            pos = raw_frame % span
+            self.frame_index = pos if pos < fc else span - pos
+            return False
+
+        self.frame_index = raw_frame % fc
+        return False
+
+    def step(self, dt: float) -> None:
+        dt = max(0.005, min(0.1, float(dt)))
+
+        if self.state_fade < 1.0:
+            self.state_fade = min(1.0, self.state_fade + dt / max(0.02, self._fade_duration))
+            if self.state_fade >= 1.0:
+                self.prev_state = None
+
+        if self._stroke_decay_timer > 0.0:
+            self._stroke_decay_timer -= dt
+            if self._stroke_decay_timer <= 0.0:
+                self._stroke_accum = 0.0
+
+        if self._pet_state_cooldown > 0.0:
+            self._pet_state_cooldown = max(0.0, self._pet_state_cooldown - dt)
+
+        if self._pet_heart_cooldown > 0.0:
+            self._pet_heart_cooldown = max(0.0, self._pet_heart_cooldown - dt)
+
+        if self.feed_bowl_remaining > 0.0:
+            self.feed_bowl_remaining = max(0.0, self.feed_bowl_remaining - dt)
+
+        accel = -150.0 * self.spring_squash - 15.0 * self.spring_vel
+        self.spring_vel += accel * dt
+        self.spring_squash += self.spring_vel * dt
+        if abs(self.spring_squash) < 0.0005 and abs(self.spring_vel) < 0.001:
+            self.spring_squash = 0.0
+            self.spring_vel = 0.0
+
+        breath_speed = 1.36 if self.state in SLEEP_STATES else 1.85
+        self.breath_phase = (self.breath_phase + dt * breath_speed) % (2.0 * math.pi)
+
+        alive: list[FloatingParticle] = []
+        for pt in self.particles:
+            pt.age += dt
+            if pt.age < pt.lifetime:
+                pt.x += pt.vx * dt
+                pt.y += pt.vy * dt
+                alive.append(pt)
+        self.particles = alive
+
+        if self.state in SLEEP_STATES and not self.lifted_during_drag:
+            self._zzz_timer += dt
+            if self._zzz_timer >= 3.8:
+                self._zzz_timer = 0.0
+                self.spawn_particles("zzz", count=1)
+        else:
+            self._zzz_timer = 0.0
+
+        clip_done = self._advance_clip_frame(dt)
+        if clip_done:
+            if self._transition_queue:
+                nxt = self._transition_queue.popleft()
+                self._enter_clip(nxt)
+            elif self.state in ONE_SHOT_ACTIONS or self.state in TRANSITION_CLIPS:
+                self._enter_clip(self._pick_valid("idle_sit"))
+
+        if self.falling and not self.dragging:
+            self.vy = min(DROP_TERMINAL_VY, self.vy + DROP_GRAVITY_PX_S2 * dt)
+            self.x += self.vx * dt
+            self.y += self.vy * dt
+            left, right = self.horizontal_limits()
+            if self.x < left:
+                self.x = left
+                self.vx = abs(self.vx) * 0.35
+            elif self.x > right:
+                self.x = right
+                self.vx = -abs(self.vx) * 0.35
+
+            target_y = self.floor_y()
+            if self.y >= target_y:
+                self.y = target_y
+                self.vy = 0.0
+                self.vx = 0.0
+                self.falling = False
+                self._trigger_landing_sequence()
+            return
+
+        if self.dragging:
+            return
+
+        if self.eat_remaining > 0.0:
+            self.eat_remaining = max(0.0, self.eat_remaining - dt)
+            if self.eat_remaining <= 0.0:
+                self.feed_bowl_remaining = 0.0
+                if "groom" in self.clip_specs and self.state == "eat":
+                    self.request_state("groom")
+                else:
+                    self.request_state("idle_sit")
+                self.state_timer = self.rng.uniform(35.0, 80.0)
+            return
+
+        if self.state == "walk_loop":
+            fc = max(1, int(self._clip_meta("walk_loop").get("frame_count", 1)))
+            if self._walk_stopping:
+                self._walk_stop_elapsed += dt
+                decel_factor = max(0.12, 1.0 - self._walk_stop_elapsed / 0.30)
+                speed = self.walk_speed_px_per_sec() * decel_factor
+                direction = 1.0 if self.facing_right else -1.0
+                self.x += direction * speed * dt
+                left, right = self.horizontal_limits()
+                self.x = max(left, min(right, self.x))
+
+                near_neutral = self.frame_index <= 2 or self.frame_index >= max(0, fc - 2)
+                if near_neutral or self._walk_stop_elapsed >= 0.38:
+                    target = self._walk_stop_target or "idle_sit"
+                    self._walk_stopping = False
+                    self._walk_stop_target = None
+                    self._begin_planned_transition(target, blend_duration=0.13)
+                return
+
+            self._walk_ramp = min(1.0, self._walk_ramp + dt / 0.24)
+            speed = self.walk_speed_px_per_sec() * self._walk_ramp
+            direction = 1.0 if self.facing_right else -1.0
+            self.x += direction * speed * dt
+            left, right = self.horizontal_limits()
+            if self.x <= left:
+                self.x = left
+                self.facing_right = True
+            elif self.x >= right:
+                self.x = right
+                self.facing_right = False
+
+        if self._transition_queue or self.state in TRANSITION_CLIPS:
+            return
+
+        if self.playing_fidget_cycle and self.state_timer <= 0.30:
+            return
+
+        self.state_timer -= dt
+        if self.state_timer <= 0.0:
+            self._choose_next_cat_state()
+
+    def _sample_wide_duration(self, low: float, high: float) -> float:
+        u = self.rng.random()
+        skewed = u * u
+        return low + (high - low) * skewed
+
+    def _choose_next_cat_state(self) -> None:
+        if self._just_woke_up:
+            self._just_woke_up = False
+            if "stretch_yawn" in self.clip_specs and self.rng.random() < 0.50:
+                self.request_state("stretch_yawn")
+                self.state_timer = self.rng.uniform(8.0, 14.0)
+                return
+            if "groom" in self.clip_specs and self.rng.random() < 0.35:
+                self.request_state("groom")
+                self.state_timer = self.rng.uniform(9.0, 14.0)
+                return
+
+        if self._recently_petted:
+            self._recently_petted = False
+            if "groom" in self.clip_specs and self.rng.random() < 0.40:
+                self.request_state("groom")
+                self.state_timer = self.rng.uniform(9.0, 14.0)
+                return
+
+        sleep_pose = self._choose_sleep_pose()
+        candidates: list[tuple[str, float, float, float]] = [
+            (sleep_pose, 0.65, 90.0, 360.0),
+            ("idle_sit", 0.15, 25.0, 85.0),
+            ("groom", 0.07, 9.0, 14.0),
+        ]
+        if "scratch_ear" in self.clip_specs:
+            candidates.append(("scratch_ear", 0.03, 7.0, 10.0))
+        if self.roam_enabled and "walk_loop" in self.clip_specs:
+            candidates.append(("walk_loop", 0.10, 5.0, 13.0))
+
+        filtered = [c for c in candidates if c[0] in self.clip_specs]
+        if not filtered:
+            self.state_timer = 45.0
+            return
+
+        weights = [c[1] for c in filtered]
+        target, _w, t_min, t_max = self.rng.choices(filtered, weights=weights, k=1)[0]
+        if target == "walk_loop":
+            left, right = self.horizontal_limits()
+            if self.x < left + 140:
+                self.facing_right = True
+            elif self.x > right - 140:
+                self.facing_right = False
+            else:
+                self.facing_right = bool(self.rng.getrandbits(1))
+        self.request_state(target)
+        self.state_timer = self._sample_wide_duration(t_min, t_max)
+
+    def current_scale_factors(self) -> tuple[float, float, float]:
+        still_or_single = self.resting_still or (not self._is_multi_frame(self.state))
+        if still_or_single:
+            amp = 0.017 if self.state in SLEEP_STATES else 0.011
+            breath = math.sin(self.breath_phase) * amp
+        else:
+            breath = 0.0
+        sy = 1.0 + breath - self.spring_squash
+        sx = 1.0 - breath * 0.35 + self.spring_squash * 0.40
+        return sx, sy, 0.0

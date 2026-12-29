@@ -1,0 +1,177 @@
+{
+  "version": 5,
+  "canvas_size": 260,
+  "clips": {
+    "idle_sit": {
+      "file": "idle_sit.webp",
+      "fps": 9.0,
+      "loop_mode": "loop",
+      "facing": "left",
+      "label_zh": "乖乖端坐",
+      "frame_count": 61,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "groom": {
+      "file": "groom.webp",
+      "fps": 11.0,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "抬爪舔毛",
+      "frame_count": 90,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "sit_to_belly": {
+      "file": "sit_to_belly.webp",
+      "fps": 16.5,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "侧倒翻肚皮",
+      "frame_count": 94,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "belly_loop": {
+      "file": "belly_loop.webp",
+      "fps": 9.5,
+      "loop_mode": "loop",
+      "facing": "left",
+      "label_zh": "翻肚皮打盹",
+      "frame_count": 61,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "sit_to_stand": {
+      "file": "sit_to_stand.webp",
+      "fps": 18.0,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "起身站立",
+      "frame_count": 53,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "walk_loop": {
+      "file": "walk_loop.webp",
+      "fps": 11.5,
+      "loop_mode": "loop",
+      "facing": "left",
+      "label_zh": "四足漫步",
+      "frame_count": 31,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "meow_alert": {
+      "file": "meow_alert.webp",
+      "fps": 12.0,
+      "loop_mode": "loop",
+      "facing": "left",
+      "label_zh": "竖耳提醒",
+      "frame_count": 64,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "land_to_sit": {
+      "file": "land_to_sit.webp",
+      "fps": 28.0,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "着地缓冲",
+      "frame_count": 37,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "fall_air": {
+      "file": "fall_air.webp",
+      "fps": 10.0,
+      "loop_mode": "pingpong",
+      "facing": "left",
+      "label_zh": "空中下落",
+      "frame_count": 4,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "drag_dangle": {
+      "file": "drag_dangle.webp",
+      "fps": 10.0,
+      "loop_mode": "pingpong",
+      "facing": "left",
+      "label_zh": "悬空长条猫",
+      "frame_count": 82,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "eat": {
+      "file": "eat.webp",
+      "fps": 13.5,
+      "loop_mode": "loop",
+      "facing": "left",
+      "label_zh": "大馋猫狂炫",
+      "frame_count": 65,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "sit_to_bagel": {
+      "file": "sit_to_bagel.webp",
+      "fps": 15.5,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "蜷成贝果",
+      "frame_count": 77,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "bagel_loop": {
+      "file": "bagel_loop.webp",
+      "fps": 9.0,
+      "loop_mode": "loop",
+      "facing": "left",
+      "label_zh": "贝果卷睡",
+      "frame_count": 63,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "stretch_yawn": {
+      "file": "stretch_yawn.webp",
+      "fps": 12.5,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "伸懒腰打哈欠",
+      "frame_count": 73,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "scratch_ear": {
+      "file": "scratch_ear.webp",
+      "fps": 13.0,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "抬腿挠耳朵",
+      "frame_count": 69,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "belly_to_sit": {
+      "reverse_of": "sit_to_belly",
+      "fps": 16.5,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "翻身坐起"
+    },
+    "stand_to_sit": {
+      "reverse_of": "sit_to_stand",
+      "fps": 18.0,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "停步坐下"
+    },
+    "bagel_to_sit": {
+      "reverse_of": "sit_to_bagel",
+      "fps": 15.5,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "舒展坐起"
+    }
+  }
+}
