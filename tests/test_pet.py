@@ -128,12 +128,16 @@ def test_feed_smoothly_finishes_with_groom_then_sit() -> None:
     assert ctrl.state == "eat"
     assert ctrl._fade_duration >= 0.40
     saw_groom = False
+    saw_sit = False
     for _ in range(180):
         ctrl.step(0.1)
         if ctrl.state == "groom":
             saw_groom = True
+        if saw_groom and ctrl.state == "idle_sit":
+            saw_sit = True
     assert saw_groom is True
-    assert ctrl.state == "idle_sit"
+    assert saw_sit is True
+    assert ctrl.state in ("idle_sit", "sit_to_bagel", "sit_to_belly", "bagel_loop", "belly_loop")
 
 
 def test_config_roundtrip_and_autostart_registry(tmp_path: Path) -> None:
@@ -156,10 +160,21 @@ def test_config_roundtrip_and_autostart_registry(tmp_path: Path) -> None:
         set_autostart_enabled(False, value_name=test_val)
 
 
-def test_bundled_18_clip_pack_clean_and_metadata_free() -> None:
+def test_bundled_21_clip_pack_clean_and_metadata_free() -> None:
     pack = SpriteAnimationPack(v2_dir=PET_V2_DIR)
-    assert len(pack.clip_names) == 18
-    for cname in ("idle_sit", "eat", "bagel_loop", "belly_loop", "stretch_yawn", "scratch_ear", "walk_loop"):
+    assert len(pack.clip_names) == 21
+    for cname in (
+        "idle_sit",
+        "eat",
+        "loaf_loop",
+        "sit_to_loaf",
+        "loaf_to_sit",
+        "bagel_loop",
+        "belly_loop",
+        "stretch_yawn",
+        "scratch_ear",
+        "walk_loop",
+    ):
         assert pack.has_clip(cname)
 
     # Privacy check: zero EXIF / XMP / GPS metadata in any bundled asset!
@@ -169,3 +184,26 @@ def test_bundled_18_clip_pack_clean_and_metadata_free() -> None:
             assert "exif" not in info, f"EXIF found in {img_path.name}"
             assert "xmp" not in info, f"XMP found in {img_path.name}"
             assert len(list(ImageSequence.Iterator(im))) >= 1
+
+
+def test_feline_circadian_clock_and_loaf_alert_rest() -> None:
+    specs = dict(_full_clip_specs())
+    specs["sit_to_loaf"] = {"frame_count": 60, "fps": 14.0, "loop_mode": "once", "facing": "left"}
+    specs["loaf_loop"] = {"frame_count": 60, "fps": 9.0, "loop_mode": "loop", "facing": "left"}
+    specs["loaf_to_sit"] = {"frame_count": 60, "fps": 14.0, "loop_mode": "once", "facing": "left"}
+
+    ctrl_pm = PetBehaviorController(specs, Bounds(0, 0, 1920, 1040), rng=random.Random(1), clock_fn=lambda: 14)
+    ctrl_night = PetBehaviorController(specs, Bounds(0, 0, 1920, 1040), rng=random.Random(1), clock_fn=lambda: 2)
+    assert ctrl_pm._circadian_phase() == "afternoon_nap"
+    assert ctrl_night._circadian_phase() == "deep_night"
+
+    night_poses = [ctrl_night._choose_sleep_pose() for _ in range(200)]
+    pm_poses = [ctrl_pm._choose_sleep_pose() for _ in range(200)]
+    assert night_poses.count("bagel_loop") > night_poses.count("belly_loop")
+    assert pm_poses.count("belly_loop") > pm_poses.count("bagel_loop")
+
+    ctrl_pm.request_state("loaf_loop", immediate=True)
+    for _ in range(60):
+        ctrl_pm.step(0.1)
+    assert not any(p.kind == "zzz" for p in ctrl_pm.particles)
+

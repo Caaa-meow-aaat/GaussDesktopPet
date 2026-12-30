@@ -75,28 +75,40 @@ try {
     uv run --with pyinstaller pyinstaller @pyiArgs
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller failed with exit code $LASTEXITCODE" }
 
-    # Prune extra unused Qt DLLs/plugins that PySide6 hooks sometimes drag in
-    $internal = Join-Path $Root "dist\高斯桌宠\_internal\PySide6"
-    if (Test-Path $internal) {
-        $pruneFiles = @(
-            "opengl32sw.dll",
-            "Qt6Pdf.dll",
-            "Qt6Network.dll",
-            "Qt6Qml*.dll",
-            "Qt6Quick*.dll",
-            "Qt6OpenGL*.dll",
-            "Qt6VirtualKeyboard*.dll",
-            "Qt6Svg.dll",
-            "d3dcompiler_47.dll"
-        )
-        foreach ($pat in $pruneFiles) {
-            Get-ChildItem -Path $internal -Filter $pat -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
-        }
-        $pruneDirs = @("translations", "qml", "plugins\tls", "plugins\networkinformation", "plugins\generic", "plugins\iconengines", "plugins\imageformats\qsvg.dll")
-        foreach ($rel in $pruneDirs) {
-            $p = Join-Path $internal $rel
-            if (Test-Path $p) { Remove-Item -Recurse -Force $p -ErrorAction SilentlyContinue }
-        }
+    # Prune extra unused DLLs/plugins (AVIF, OpenSSL, QtNetwork/Svg, alternate platform plugins)
+    $internalRoot = Join-Path $Root "dist\高斯桌宠\_internal"
+    $pruneRel = @(
+        "PIL\_avif*.pyd",
+        "libcrypto*.dll",
+        "libssl*.dll",
+        "_ssl.pyd",
+        "Qt6Network.dll",
+        "Qt6Svg.dll",
+        "PySide6\opengl32sw.dll",
+        "PySide6\Qt6Pdf.dll",
+        "PySide6\Qt6Network.dll",
+        "PySide6\Qt6Qml*.dll",
+        "PySide6\Qt6Quick*.dll",
+        "PySide6\Qt6OpenGL*.dll",
+        "PySide6\Qt6VirtualKeyboard*.dll",
+        "PySide6\Qt6Svg.dll",
+        "PySide6\d3dcompiler_47.dll",
+        "PySide6\translations",
+        "PySide6\qml",
+        "PySide6\plugins\tls",
+        "PySide6\plugins\networkinformation",
+        "PySide6\plugins\generic",
+        "PySide6\plugins\iconengines",
+        "PySide6\plugins\platforms\qdirect2d.dll",
+        "PySide6\plugins\platforms\qminimal.dll",
+        "PySide6\plugins\platforms\qoffscreen.dll",
+        "PySide6\plugins\imageformats\qgif.dll",
+        "PySide6\plugins\imageformats\qjpeg.dll",
+        "PySide6\plugins\imageformats\qwbmp.dll",
+        "PySide6\plugins\imageformats\qsvg.dll"
+    )
+    foreach ($rel in $pruneRel) {
+        Get-Item -Path (Join-Path $internalRoot $rel) -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     }
 
     # Include a tiny plain-text quick start note inside the portable folder

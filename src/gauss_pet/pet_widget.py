@@ -309,6 +309,7 @@ class GaussPetWindow(QWidget):
         action_choices = [
             ("idle_sit", "乖乖端坐"),
             ("groom", "抬爪舔毛"),
+            ("loaf_loop", "揣手大吐司"),
             ("bagel_loop", "团成贝果卷睡"),
             ("belly_loop", "翻肚皮摊睡"),
             ("stretch_yawn", "大伸懒腰打哈欠"),

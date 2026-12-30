@@ -6,7 +6,8 @@ import math
 import random
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Optional
+from datetime import datetime
+from typing import Any, Callable, Optional
 
 PET_SIZE_MAP: dict[str, int] = {
     "small": 200,
@@ -70,7 +71,9 @@ TRANSITION_CLIPS = frozenset(
     }
 )
 
-SLEEP_STATES = frozenset({"belly_loop", "bagel_loop", "loaf_loop"})
+DEEP_SLEEP_STATES = frozenset({"belly_loop", "bagel_loop"})
+ALERT_REST_STATES = frozenset({"loaf_loop"})
+SLEEP_STATES = DEEP_SLEEP_STATES | ALERT_REST_STATES
 ONE_SHOT_ACTIONS = frozenset({"groom", "stretch_yawn", "scratch_ear", "meow_alert"})
 
 
@@ -138,6 +141,7 @@ class PetBehaviorController:
         sprite_px: int = 260,
         roam_enabled: bool = True,
         rng: Optional[random.Random] = None,
+        clock_fn: Optional[Callable[[], int]] = None,
     ) -> None:
         self.clip_specs: dict[str, dict[str, Any]] = dict(clip_specs) or {
             "idle_sit": {"frame_count": 1, "fps": 9.0, "loop_mode": "loop", "facing": "left"}
@@ -146,6 +150,7 @@ class PetBehaviorController:
         self.sprite_px = int(sprite_px)
         self.roam_enabled = bool(roam_enabled)
         self.rng = rng or random.Random()
+        self._clock_fn: Callable[[], int] = clock_fn or (lambda: datetime.now().hour)
 
         self.x: float = float(max(screen_bounds.left + 20, screen_bounds.right - sprite_px - 24))
         self.y: float = float(screen_bounds.bottom - sprite_px + 16)
@@ -172,6 +177,9 @@ class PetBehaviorController:
         self.playing_fidget_cycle: bool = False
         self._just_woke_up: bool = False
         self._recently_petted: bool = False
+        self._just_ate: bool = False
+        self._just_walked: bool = False
+        self._relocate_to_sleep: bool = False
 
         self.state_timer: float = self.rng.uniform(30.0, 65.0)
         self.eat_remaining: float = 0.0
@@ -236,7 +244,8 @@ class PetBehaviorController:
         if resolved == self.state:
             return
         prev = self.state
-        was_sleep = prev in SLEEP_STATES or prev in ("belly_to_sit", "bagel_to_sit", "loaf_to_sit")
+        was_deep_sleep = prev in DEEP_SLEEP_STATES or prev in ("belly_to_sit", "bagel_to_sit")
+        was_walk = prev in ("walk_loop", "stand_to_sit")
         dur = self._blend_duration_for(prev, resolved) if blend_duration is None else max(0.0, float(blend_duration))
         if dur > 0.005:
             self.prev_state = prev
@@ -265,13 +274,17 @@ class PetBehaviorController:
         if resolved in SLEEP_STATES:
             self.resting_still = True
             self.playing_fidget_cycle = False
-            self.fidget_cooldown = self.rng.uniform(35.0, 90.0)
+            self.fidget_cooldown = (
+                self.rng.uniform(45.0, 110.0) if resolved in DEEP_SLEEP_STATES else self.rng.uniform(22.0, 55.0)
+            )
         elif resolved == "idle_sit":
             self.resting_still = True
             self.playing_fidget_cycle = False
             self.fidget_cooldown = self.rng.uniform(14.0, 36.0)
-            if was_sleep:
+            if was_deep_sleep:
                 self._just_woke_up = True
+            if was_walk:
+                self._just_walked = True
         else:
             self.resting_still = False
             self.playing_fidget_cycle = False
@@ -363,15 +376,28 @@ class PetBehaviorController:
             if not (preserve_state and self.state in SLEEP_STATES):
                 self._settle_quietly_on_surface()
 
+    def _circadian_phase(self) -> str:
+        """Real feline crepuscular rhythm: active dawn/dusk, sleepy afternoon & deep night."""
+        hour = int(self._clock_fn()) % 24
+        if (6 <= hour < 10) or (17 <= hour < 22):
+            return "crepuscular"
+        if 12 <= hour < 17:
+            return "afternoon_nap"
+        if hour >= 23 or hour < 6:
+            return "deep_night"
+        return "calm"
+
     def _choose_sleep_pose(self) -> str:
-        weighted = [
-            ("bagel_loop", 0.55),
-            ("belly_loop", 0.45),
-            ("loaf_loop", 0.25),
-        ]
+        phase = self._circadian_phase()
+        if phase == "deep_night":
+            weighted = [("bagel_loop", 0.72), ("belly_loop", 0.28)]
+        elif phase == "afternoon_nap":
+            weighted = [("belly_loop", 0.62), ("bagel_loop", 0.38)]
+        else:
+            weighted = [("bagel_loop", 0.55), ("belly_loop", 0.45)]
         avail = [(s, w) for s, w in weighted if s in self.clip_specs]
         if not avail:
-            return "idle_sit"
+            return self._pick_valid("loaf_loop", "idle_sit")
         poses, weights = zip(*avail)
         return self.rng.choices(poses, weights=weights, k=1)[0]
 
@@ -638,7 +664,12 @@ class PetBehaviorController:
             self.spring_squash = 0.0
             self.spring_vel = 0.0
 
-        breath_speed = 1.36 if self.state in SLEEP_STATES else 1.85
+        if self.state in DEEP_SLEEP_STATES:
+            breath_speed = 1.36
+        elif self.state in ALERT_REST_STATES:
+            breath_speed = 1.65
+        else:
+            breath_speed = 1.85
         self.breath_phase = (self.breath_phase + dt * breath_speed) % (2.0 * math.pi)
 
         alive: list[FloatingParticle] = []
@@ -650,7 +681,7 @@ class PetBehaviorController:
                 alive.append(pt)
         self.particles = alive
 
-        if self.state in SLEEP_STATES and not self.lifted_during_drag:
+        if self.state in DEEP_SLEEP_STATES and not self.lifted_during_drag:
             self._zzz_timer += dt
             if self._zzz_timer >= 3.8:
                 self._zzz_timer = 0.0
@@ -694,11 +725,13 @@ class PetBehaviorController:
             self.eat_remaining = max(0.0, self.eat_remaining - dt)
             if self.eat_remaining <= 0.0:
                 self.feed_bowl_remaining = 0.0
+                self._just_ate = True
                 if "groom" in self.clip_specs and self.state == "eat":
                     self.request_state("groom")
+                    self.state_timer = self.rng.uniform(4.0, 8.0)
                 else:
                     self.request_state("idle_sit")
-                self.state_timer = self.rng.uniform(35.0, 80.0)
+                    self.state_timer = self.rng.uniform(4.0, 9.0)
             return
 
         if self.state == "walk_loop":
@@ -732,7 +765,7 @@ class PetBehaviorController:
                 self.x = right
                 self.facing_right = False
 
-        if self._transition_queue or self.state in TRANSITION_CLIPS:
+        if self._transition_queue or self.state in TRANSITION_CLIPS or self.state in ONE_SHOT_ACTIONS:
             return
 
         if self.playing_fidget_cycle and self.state_timer <= 0.30:
@@ -748,15 +781,43 @@ class PetBehaviorController:
         return low + (high - low) * skewed
 
     def _choose_next_cat_state(self) -> None:
+        if self._relocate_to_sleep:
+            self._relocate_to_sleep = False
+            self._just_walked = False
+            self.request_state(self._choose_sleep_pose())
+            self.state_timer = self._sample_wide_duration(210.0, 560.0)
+            return
+
+        if self._just_ate:
+            self._just_ate = False
+            if self.rng.random() < 0.75:
+                self.request_state(self._choose_sleep_pose())
+                self.state_timer = self._sample_wide_duration(240.0, 600.0)
+                return
+
         if self._just_woke_up:
             self._just_woke_up = False
-            if "stretch_yawn" in self.clip_specs and self.rng.random() < 0.50:
+            roll = self.rng.random()
+            if "stretch_yawn" in self.clip_specs and roll < 0.50:
                 self.request_state("stretch_yawn")
                 self.state_timer = self.rng.uniform(8.0, 14.0)
                 return
-            if "groom" in self.clip_specs and self.rng.random() < 0.35:
+            if "groom" in self.clip_specs and roll < 0.72:
                 self.request_state("groom")
                 self.state_timer = self.rng.uniform(9.0, 14.0)
+                return
+            if self.roam_enabled and "walk_loop" in self.clip_specs and roll < 0.90:
+                self._relocate_to_sleep = True
+                self._pick_walk_direction()
+                self.request_state("walk_loop")
+                self.state_timer = self.rng.uniform(3.5, 5.5)
+                return
+
+        if self._just_walked:
+            self._just_walked = False
+            if "scratch_ear" in self.clip_specs and self.rng.random() < 0.12:
+                self.request_state("scratch_ear")
+                self.state_timer = self.rng.uniform(7.0, 10.0)
                 return
 
         if self._recently_petted:
@@ -766,18 +827,50 @@ class PetBehaviorController:
                 self.state_timer = self.rng.uniform(9.0, 14.0)
                 return
 
+        phase = self._circadian_phase()
         sleep_pose = self._choose_sleep_pose()
-        candidates: list[tuple[str, float, float, float]] = [
-            (sleep_pose, 0.65, 90.0, 360.0),
-            ("idle_sit", 0.15, 25.0, 85.0),
-            ("groom", 0.07, 9.0, 14.0),
-        ]
-        if "scratch_ear" in self.clip_specs:
-            candidates.append(("scratch_ear", 0.03, 7.0, 10.0))
-        if self.roam_enabled and "walk_loop" in self.clip_specs:
-            candidates.append(("walk_loop", 0.10, 5.0, 13.0))
+        if phase == "crepuscular":
+            candidates = [
+                (sleep_pose, 0.50, 120.0, 360.0),
+                ("idle_sit", 0.19, 35.0, 95.0),
+                ("loaf_loop", 0.10, 70.0, 220.0),
+                ("groom", 0.08, 9.0, 14.0),
+                ("scratch_ear", 0.015, 7.0, 10.0),
+                ("walk_loop", 0.13, 5.0, 13.0),
+            ]
+        elif phase == "afternoon_nap":
+            candidates = [
+                (sleep_pose, 0.76, 240.0, 720.0),
+                ("idle_sit", 0.09, 30.0, 80.0),
+                ("loaf_loop", 0.09, 90.0, 260.0),
+                ("groom", 0.05, 9.0, 14.0),
+                ("scratch_ear", 0.01, 7.0, 10.0),
+                ("walk_loop", 0.05, 4.0, 9.0),
+            ]
+        elif phase == "deep_night":
+            candidates = [
+                (sleep_pose, 0.84, 300.0, 840.0),
+                ("idle_sit", 0.06, 25.0, 70.0),
+                ("loaf_loop", 0.06, 90.0, 240.0),
+                ("groom", 0.03, 9.0, 14.0),
+                ("scratch_ear", 0.005, 7.0, 10.0),
+                ("walk_loop", 0.03, 4.0, 8.0),
+            ]
+        else:
+            candidates = [
+                (sleep_pose, 0.65, 180.0, 480.0),
+                ("idle_sit", 0.14, 30.0, 85.0),
+                ("loaf_loop", 0.09, 80.0, 240.0),
+                ("groom", 0.06, 9.0, 14.0),
+                ("scratch_ear", 0.015, 7.0, 10.0),
+                ("walk_loop", 0.08, 5.0, 11.0),
+            ]
 
-        filtered = [c for c in candidates if c[0] in self.clip_specs]
+        filtered = [
+            c
+            for c in candidates
+            if c[0] in self.clip_specs and (c[0] != "walk_loop" or self.roam_enabled)
+        ]
         if not filtered:
             self.state_timer = 45.0
             return
@@ -785,20 +878,28 @@ class PetBehaviorController:
         weights = [c[1] for c in filtered]
         target, _w, t_min, t_max = self.rng.choices(filtered, weights=weights, k=1)[0]
         if target == "walk_loop":
-            left, right = self.horizontal_limits()
-            if self.x < left + 140:
-                self.facing_right = True
-            elif self.x > right - 140:
-                self.facing_right = False
-            else:
-                self.facing_right = bool(self.rng.getrandbits(1))
+            self._pick_walk_direction()
         self.request_state(target)
         self.state_timer = self._sample_wide_duration(t_min, t_max)
+
+    def _pick_walk_direction(self) -> None:
+        left, right = self.horizontal_limits()
+        if self.x < left + 140:
+            self.facing_right = True
+        elif self.x > right - 140:
+            self.facing_right = False
+        else:
+            self.facing_right = bool(self.rng.getrandbits(1))
 
     def current_scale_factors(self) -> tuple[float, float, float]:
         still_or_single = self.resting_still or (not self._is_multi_frame(self.state))
         if still_or_single:
-            amp = 0.017 if self.state in SLEEP_STATES else 0.011
+            if self.state in DEEP_SLEEP_STATES:
+                amp = 0.017
+            elif self.state in ALERT_REST_STATES:
+                amp = 0.013
+            else:
+                amp = 0.011
             breath = math.sin(self.breath_phase) * amp
         else:
             breath = 0.0

@@ -1,5 +1,5 @@
 {
-  "version": 5,
+  "version": 6,
   "canvas_size": 260,
   "clips": {
     "idle_sit": {
@@ -172,6 +172,33 @@
       "loop_mode": "once",
       "facing": "left",
       "label_zh": "舒展坐起"
+    },
+    "sit_to_loaf": {
+      "file": "sit_to_loaf.webp",
+      "fps": 14.5,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "揣手趴下",
+      "frame_count": 58,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "loaf_loop": {
+      "file": "loaf_loop.webp",
+      "fps": 9.0,
+      "loop_mode": "loop",
+      "facing": "left",
+      "label_zh": "揣手吐司",
+      "frame_count": 61,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "loaf_to_sit": {
+      "reverse_of": "sit_to_loaf",
+      "fps": 14.5,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "起身坐好"
     }
   }
 }
