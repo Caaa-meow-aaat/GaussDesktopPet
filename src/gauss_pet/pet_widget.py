@@ -293,11 +293,11 @@ class GaussPetWindow(QWidget):
         cx = self.width() / 2.0
         by = self.height() - 4.0
 
-        def _draw_clip(clip_name: str, frame_idx: int, opacity: float) -> None:
+        def _draw_clip(clip_name: str, frame_idx: int, opacity: float, facing_right: bool) -> None:
             pix = self.pack.get_pixmap(
                 clip_name=clip_name,
                 frame_index=frame_idx,
-                facing_right=self.behavior.facing_right,
+                facing_right=facing_right,
                 sprite_px=self._sprite_px,
                 dpr=dpr,
             )
@@ -314,10 +314,15 @@ class GaussPetWindow(QWidget):
         if self.behavior.prev_state and self.behavior.state_fade < 1.0:
             f = max(0.0, min(1.0, self.behavior.state_fade))
             eased = f * f * (3.0 - 2.0 * f)
-            _draw_clip(self.behavior.prev_state, self.behavior.prev_frame_index, 1.0 - eased)
-            _draw_clip(self.behavior.state, self.behavior.frame_index, eased)
+            _draw_clip(
+                self.behavior.prev_state,
+                self.behavior.prev_frame_index,
+                1.0 - eased,
+                self.behavior.prev_facing_right,
+            )
+            _draw_clip(self.behavior.state, self.behavior.frame_index, eased, self.behavior.facing_right)
         else:
-            _draw_clip(self.behavior.state, self.behavior.frame_index, 1.0)
+            _draw_clip(self.behavior.state, self.behavior.frame_index, 1.0, self.behavior.facing_right)
 
         for pt in self.behavior.particles:
             ratio = pt.age / max(0.01, pt.lifetime)

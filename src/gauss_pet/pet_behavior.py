@@ -162,6 +162,7 @@ class PetBehaviorController:
         self.state: str = self._pick_valid("idle_sit")
         self.prev_state: Optional[str] = None
         self.prev_frame_index: int = 0
+        self.prev_facing_right: bool = False
         self.state_fade: float = 1.0
         self._fade_duration: float = 0.14
         self._transition_queue: deque[str] = deque()
@@ -217,12 +218,16 @@ class PetBehaviorController:
         self._wand_still_chase_seconds: float = 0.0
         self._pounce_batted: bool = False
         self._pounce_sync_clip: bool = False
+        self._pounce_is_probe: bool = False
         self._pounce_base_x: float = 0.0
         self._pounce_dx_total: float = 0.0
         self._pounce_extra_rise: float = 0.0
         self._butt_wiggle_phase: float = 0.0
         self._butt_wiggle_elapsed: float = 0.0
         self._wand_flip_cooldown: float = 0.0
+        self._gaze_frame_f: float = 24.0
+        self._gaze_wiggle_t: float = 0.0
+        self._stalk_burst_timer: float = 0.0
         self._play_speed_mult: float = 1.0
         self._pending_tired_rest: bool = False
 
@@ -277,16 +282,26 @@ class PetBehaviorController:
         if dur > 0.005:
             self.prev_state = prev
             self.prev_frame_index = self.frame_index
+            self.prev_facing_right = self.facing_right
             self.state_fade = 0.0
             self._fade_duration = dur
         else:
             self.prev_state = None
+            self.prev_facing_right = self.facing_right
             self.state_fade = 1.0
             self._fade_duration = 0.14
 
         self.state = resolved
         self.clip_time = 0.0
-        self.frame_index = 0
+        fc_res = int(self._clip_meta(resolved).get("frame_count", 1))
+        if self.wand_active and self.wand_phase != "idle" and resolved == "loaf_loop" and fc_res >= 26:
+            self._gaze_frame_f = 24.0
+            self.frame_index = 24
+        elif self.wand_active and self.wand_phase != "idle" and resolved == "idle_sit" and fc_res >= 25:
+            self._gaze_frame_f = 23.0
+            self.frame_index = 23
+        else:
+            self.frame_index = 0
 
         if resolved == "walk_loop":
             self._walk_ramp = 0.0
@@ -462,13 +477,112 @@ class PetBehaviorController:
             elif was_chase and self.state == "walk_loop":
                 self.request_state("idle_sit")
 
-    def _face_wand_smoothly(self, dx: float, deadzone: float = 42.0) -> None:
+    def _face_wand_smoothly(self, dx: float, deadzone: float = 48.0, blend: bool = True) -> None:
         if abs(dx) <= deadzone or self._wand_flip_cooldown > 0.0:
             return
         want_right = dx > 0.0
         if want_right != self.facing_right:
+            if blend and self.state_fade >= 0.85:
+                self.prev_state = self.state
+                self.prev_frame_index = self.frame_index
+                self.prev_facing_right = self.facing_right
+                self.state_fade = 0.0
+                self._fade_duration = 0.16
             self.facing_right = want_right
-            self._wand_flip_cooldown = 0.25
+            self._wand_flip_cooldown = 0.28
+
+    def _wand_detect_range(self) -> float:
+        return max(2400.0, float(self.screen.right - self.screen.left) * 1.25)
+
+    def _gaze_tracking_active(self) -> bool:
+        return (
+            self.wand_active
+            and self.wand_phase in ("sleepy_watch", "awake_watch", "probing_watch", "recover", "butt_wiggle")
+            and self.state in ("loaf_loop", "idle_sit")
+            and not self._transition_queue
+        )
+
+    def _update_watch_gaze(self, dx: float, dy: float, speed_px_s: float, dt: float) -> None:
+        if not self._gaze_tracking_active():
+            return
+        fc = int(self._clip_meta(self.state).get("frame_count", 1))
+        if fc < 20:
+            return
+
+        self._gaze_wiggle_t += dt * (5.2 if speed_px_s >= 42.0 else 1.8)
+
+        if self.state == "idle_sit":
+            rel_dx = -dx if self.facing_right else dx
+            is_high = dy < -45.0
+            if rel_dx > 48.0:
+                t = min(1.0, (rel_dx - 48.0) / 380.0)
+                target = 23.0 - 9.0 * t
+            elif rel_dx >= -48.0:
+                target = 26.0 if is_high else 23.0
+            else:
+                t = min(1.0, (-rel_dx - 48.0) / 420.0)
+                target = (27.0 + 12.0 * t) if is_high else (27.0 + 18.0 * t)
+
+            if speed_px_s >= 42.0:
+                target += math.sin(self._gaze_wiggle_t) * 1.1
+            target = max(13.0, min(float(min(46, fc - 1)), target))
+            if self._gaze_frame_f < 12.0 or self._gaze_frame_f > 48.0:
+                self._gaze_frame_f = 23.0
+            max_step = 26.0 * dt
+            self._gaze_frame_f += max(-max_step, min(max_step, target - self._gaze_frame_f))
+            self.frame_index = max(0, min(fc - 1, int(round(self._gaze_frame_f))))
+            return
+
+        if self.state == "loaf_loop":
+            if self.wand_phase == "butt_wiggle":
+                target = 24.0
+                max_step = 34.0 * dt
+            else:
+                self._face_wand_smoothly(dx, deadzone=75.0)
+                fwd = abs(dx)
+                elev = max(0.0, -dy)
+                t_side = min(1.0, max(0.0, (fwd - 38.0) / 480.0))
+                t_up = min(1.0, elev / 260.0) * 0.25
+                target = 24.0 + 20.0 * min(1.0, t_side * 0.85 + t_up)
+                if speed_px_s >= 42.0:
+                    target += math.sin(self._gaze_wiggle_t) * 1.4
+                max_step = 24.0 * dt
+
+            target = max(23.0, min(float(min(45, fc - 1)), target))
+            if self._gaze_frame_f < 22.0 or self._gaze_frame_f > 47.0:
+                self._gaze_frame_f = 24.0
+            self._gaze_frame_f += max(-max_step, min(max_step, target - self._gaze_frame_f))
+            self.frame_index = max(0, min(fc - 1, int(round(self._gaze_frame_f))))
+
+    def _begin_crouch_for_hop(self, dx: float) -> None:
+        self._play_speed_mult = 1.0
+        self._face_wand_smoothly(dx, deadzone=48.0)
+        self.wand_phase = "probing_watch"
+        self._wand_watch_timer = self.rng.uniform(0.35, 0.65)
+        crouch = "loaf_loop" if "loaf_loop" in self.clip_specs else "idle_sit"
+        if self.state != crouch:
+            self.request_state(crouch)
+
+    def _decide_next_hunt_move(self, dx: float, just_watched_in_loaf: bool = False) -> None:
+        if abs(dx) > 780.0 and self.roam_enabled and "walk_loop" in self.clip_specs:
+            self.wand_phase = "stalk_chase"
+            self._play_speed_mult = 1.65
+            self._stalk_burst_timer = self.rng.uniform(1.2, 2.0)
+            self._wand_still_chase_seconds = 0.0
+            self._face_wand_smoothly(dx, deadzone=48.0)
+            self.request_state("walk_loop")
+            return
+
+        if just_watched_in_loaf and self.state == "loaf_loop" and not self._transition_queue:
+            self._face_wand_smoothly(dx, deadzone=48.0)
+            self.wand_phase = "butt_wiggle"
+            self._wand_watch_timer = self.rng.uniform(0.36, 0.52)
+            self._butt_wiggle_phase = 0.0
+            self._butt_wiggle_elapsed = 0.0
+            self._play_speed_mult = 1.0
+            return
+
+        self._begin_crouch_for_hop(dx)
 
     def _pounce_clip_progress(self) -> float:
         meta = self._clip_meta("pounce")
@@ -511,6 +625,7 @@ class PetBehaviorController:
         dx = float(tip_x) - cat_cx
         dy = float(tip_y) - cat_cy
         dist = math.hypot(dx, dy)
+        detect_range = self._wand_detect_range()
 
         if self.wand_phase == "pounce_arc":
             if not self._pounce_batted:
@@ -520,7 +635,7 @@ class PetBehaviorController:
                         paw_x = self.x + self.sprite_px * (0.80 if self.facing_right else 0.20)
                         paw_y = self.y + self.sprite_px * 0.44
                         d_paw = math.hypot(float(tip_x) - paw_x, float(tip_y) - paw_y)
-                        reach = 132.0 if (0.26 <= u <= 0.38) else 98.0
+                        reach = 136.0 if (0.26 <= u <= 0.38) else 102.0
                         if d_paw <= reach:
                             self._pounce_batted = True
                             self.spawn_particles("heart", count=2)
@@ -529,7 +644,7 @@ class PetBehaviorController:
                 else:
                     paw_x = self.x + self.sprite_px * (0.64 if self.facing_right else 0.36)
                     paw_y = self.y + self.sprite_px * 0.54
-                    if math.hypot(float(tip_x) - paw_x, float(tip_y) - paw_y) <= 88.0:
+                    if math.hypot(float(tip_x) - paw_x, float(tip_y) - paw_y) <= 92.0:
                         self._pounce_batted = True
                         self.spawn_particles("heart", count=2)
                         bat_dir = 1.0 if self.facing_right else -1.0
@@ -537,16 +652,14 @@ class PetBehaviorController:
             return None
 
         if self.wand_phase == "recover":
-            self._face_wand_smoothly(dx)
-            if not self._transition_queue and self.state not in TRANSITION_CLIPS:
+            self._update_watch_gaze(dx, dy, speed_px_s, dt)
+            if not self._transition_queue and not self._walk_stopping and self.state not in TRANSITION_CLIPS:
                 self._wand_watch_timer -= dt
                 if self._wand_watch_timer <= 0.0:
                     if self.play_stamina <= 0.15:
                         self._enter_tired_rest(after_landing=False)
-                    elif dist <= 620.0 and self._wand_idle_seconds < 4.5:
-                        self.wand_phase = "stalk_chase"
-                        self._play_speed_mult = 1.55
-                        self._wand_still_chase_seconds = 0.0
+                    elif dist <= detect_range and self._wand_idle_seconds < 5.0:
+                        self._decide_next_hunt_move(dx, just_watched_in_loaf=False)
                     else:
                         self.wand_phase = "idle"
                         self._play_speed_mult = 1.0
@@ -556,19 +669,19 @@ class PetBehaviorController:
             if self.tired_cooldown > 0.0 or self._wand_ignore_cooldown > 0.0 or self.play_stamina <= 0.20:
                 self._wand_interest = 0.0
                 return None
-            if dist <= 580.0 and speed_px_s >= 42.0:
-                self._wand_interest += dt * min(2.6, speed_px_s / 130.0)
+            if dist <= detect_range and speed_px_s >= 32.0:
+                self._wand_interest += dt * min(2.8, speed_px_s / 110.0)
             else:
-                self._wand_interest = max(0.0, self._wand_interest - dt * 0.45)
+                self._wand_interest = max(0.0, self._wand_interest - dt * 0.40)
 
-            if self._wand_interest >= 0.45:
+            if self._wand_interest >= 0.36:
                 self._wand_interest = 0.0
-                self._face_wand_smoothly(dx, deadzone=26.0)
                 if self.state in DEEP_SLEEP_STATES:
+                    self._face_wand_smoothly(dx, deadzone=42.0, blend=False)
                     self.wand_phase = "sleepy_watch"
                     self._wand_will_pounce = self.rng.random() >= 0.40
                     self._wand_watch_timer = (
-                        self.rng.uniform(2.2, 4.0) if self._wand_will_pounce else self.rng.uniform(1.5, 2.5)
+                        self.rng.uniform(2.6, 4.2) if self._wand_will_pounce else self.rng.uniform(2.0, 3.0)
                     )
                     watch_pose = "loaf_loop" if "loaf_loop" in self.clip_specs else "idle_sit"
                     self.request_state(watch_pose)
@@ -576,35 +689,39 @@ class PetBehaviorController:
                     self.wand_phase = "awake_watch"
                     self._wand_will_pounce = self.rng.random() < 0.88
                     self._wand_watch_timer = (
-                        self.rng.uniform(0.8, 1.6) if self._wand_will_pounce else self.rng.uniform(0.8, 1.3)
+                        self.rng.uniform(1.6, 2.6) if self._wand_will_pounce else self.rng.uniform(1.2, 1.8)
                     )
                     if self.state == "walk_loop":
                         self.request_state("idle_sit")
                     elif self.state not in ("idle_sit", "loaf_loop"):
-                        self.request_state("idle_sit", immediate=True)
+                        self.request_state("idle_sit")
+                    else:
+                        fc = int(self._clip_meta(self.state).get("frame_count", 1))
+                        if self.state == "idle_sit" and fc >= 25:
+                            self._gaze_frame_f = 23.0
+                        elif self.state == "loaf_loop" and fc >= 26:
+                            self._gaze_frame_f = 24.0
             return None
 
         if self.wand_phase in ("sleepy_watch", "awake_watch"):
-            self._face_wand_smoothly(dx)
-            if not self._transition_queue and self.state not in TRANSITION_CLIPS:
+            self._update_watch_gaze(dx, dy, speed_px_s, dt)
+            if not self._transition_queue and not self._walk_stopping and self.state in ("loaf_loop", "idle_sit"):
                 self._wand_watch_timer -= dt
                 if self._wand_watch_timer <= 0.0:
                     if not self._wand_will_pounce:
                         if self.wand_phase == "sleepy_watch":
-                            self._wand_ignore_cooldown = self.rng.uniform(30.0, 45.0)
+                            self._wand_ignore_cooldown = self.rng.uniform(25.0, 40.0)
                             self.wand_phase = "idle"
                             self.request_state(self._choose_sleep_pose())
                         else:
-                            self._wand_ignore_cooldown = self.rng.uniform(18.0, 30.0)
+                            self._wand_ignore_cooldown = self.rng.uniform(15.0, 25.0)
                             self.wand_phase = "idle"
                     else:
-                        self.wand_phase = "stalk_chase"
-                        self._play_speed_mult = 1.55
-                        self._wand_still_chase_seconds = 0.0
+                        self._decide_next_hunt_move(dx, just_watched_in_loaf=(self.state == "loaf_loop"))
             return None
 
         if self.wand_phase == "stalk_chase":
-            self.play_stamina = max(0.0, self.play_stamina - 0.025 * dt)
+            self.play_stamina = max(0.0, self.play_stamina - 0.020 * dt)
             if self.play_stamina <= 0.14:
                 self._enter_tired_rest(after_landing=False)
                 return None
@@ -620,55 +737,81 @@ class PetBehaviorController:
                     self.request_state("idle_sit")
                 return None
 
-            self._face_wand_smoothly(dx)
+            self._face_wand_smoothly(dx, deadzone=48.0)
+            if not self._transition_queue and self.state == "walk_loop":
+                self._stalk_burst_timer -= dt
 
-            strike_range = self.sprite_px * 0.82
-            if abs(dx) <= strike_range and not self._transition_queue and self.state not in TRANSITION_CLIPS:
-                self.wand_phase = "butt_wiggle"
-                self._wand_watch_timer = self.rng.uniform(0.38, 0.56)
-                self._butt_wiggle_phase = 0.0
-                self._butt_wiggle_elapsed = 0.0
-                self._play_speed_mult = 1.0
-                crouch = "loaf_loop" if "loaf_loop" in self.clip_specs else "idle_sit"
-                self._transition_queue.clear()
-                if self.state != crouch:
-                    self._enter_clip(crouch, blend_duration=0.22)
-            elif self.state != "walk_loop" and not self._transition_queue:
-                self._play_speed_mult = 1.55
+            if (
+                (abs(dx) <= 640.0 or self._stalk_burst_timer <= 0.0)
+                and not self._transition_queue
+                and not self._walk_stopping
+                and self.state not in TRANSITION_CLIPS
+            ):
+                self._begin_crouch_for_hop(dx)
+            elif self.state != "walk_loop" and not self._transition_queue and not self._walk_stopping:
+                self._play_speed_mult = 1.65
                 self.request_state("walk_loop")
+            return None
+
+        if self.wand_phase == "probing_watch":
+            self._update_watch_gaze(dx, dy, speed_px_s, dt)
+            crouch = "loaf_loop" if "loaf_loop" in self.clip_specs else "idle_sit"
+            if self.state == crouch and not self._transition_queue and not self._walk_stopping:
+                self._wand_watch_timer -= dt
+                if self._wand_watch_timer <= 0.0:
+                    if self.play_stamina <= 0.14:
+                        self._enter_tired_rest(after_landing=False)
+                    elif self._wand_idle_seconds >= 5.0:
+                        self.wand_phase = "idle"
+                    else:
+                        self._face_wand_smoothly(dx, deadzone=44.0)
+                        self.wand_phase = "butt_wiggle"
+                        self._wand_watch_timer = self.rng.uniform(0.34, 0.50)
+                        self._butt_wiggle_phase = 0.0
+                        self._butt_wiggle_elapsed = 0.0
+                        self._play_speed_mult = 1.0
             return None
 
         if self.wand_phase == "butt_wiggle":
             self._butt_wiggle_elapsed += dt
             self._butt_wiggle_phase += dt * 26.0
-            self._face_wand_smoothly(dx)
+            self._update_watch_gaze(dx, dy, speed_px_s, dt)
+            self._face_wand_smoothly(dx, deadzone=44.0)
             self._wand_watch_timer -= dt
             if self._wand_watch_timer <= 0.0:
                 self.wand_phase = "pounce_arc"
                 self._pounce_batted = False
                 self._play_speed_mult = 1.0
-                self.play_stamina = max(0.0, self.play_stamina - self.rng.uniform(0.21, 0.27))
+                is_probe = abs(dx) > 260.0
+                self._pounce_is_probe = is_probe
+                stamina_cost = self.rng.uniform(0.11, 0.14) if is_probe else self.rng.uniform(0.17, 0.21)
+                self.play_stamina = max(0.0, self.play_stamina - stamina_cost)
                 self._transition_queue.clear()
 
                 if "pounce" in self.clip_specs and self._is_multi_frame("pounce"):
                     self._pounce_sync_clip = True
                     leap_dir = 1.0 if self.facing_right else -1.0
                     self._pounce_base_x = self.x
-                    raw_leap = abs(dx) * 0.92
-                    leap_dist = max(85.0, min(225.0, raw_leap))
+                    if is_probe:
+                        leap_dist = max(210.0, min(310.0, abs(dx) * 0.72))
+                        paw_floor_y = self.floor_y() + self.sprite_px * 0.44
+                        self._pounce_extra_rise = max(26.0, min(80.0, (paw_floor_y - float(tip_y)) * 0.50))
+                    else:
+                        leap_dist = max(95.0, min(230.0, abs(dx) * 0.92))
+                        paw_floor_y = self.floor_y() + self.sprite_px * 0.44
+                        self._pounce_extra_rise = max(20.0, min(140.0, paw_floor_y - float(tip_y) - 20.0))
                     left, right = self.horizontal_limits()
                     target_x = max(left, min(right, self.x + leap_dir * leap_dist))
                     self._pounce_dx_total = target_x - self.x
-                    paw_floor_y = self.floor_y() + self.sprite_px * 0.44
-                    self._pounce_extra_rise = max(14.0, min(135.0, paw_floor_y - float(tip_y) - 24.0))
                     self.vx = 0.0
                     self.vy = 0.0
                     self.impulse_bounce(0.04)
                     self._enter_clip("pounce", blend_duration=0.08)
                 else:
                     self._pounce_sync_clip = False
-                    self.vx = max(-500.0, min(500.0, dx * 2.4))
-                    rise_px = max(55.0, min(215.0, (self.floor_y() + self.sprite_px * 0.54) - float(tip_y)))
+                    leap_dir = 1.0 if self.facing_right else -1.0
+                    self.vx = leap_dir * (420.0 if is_probe else max(180.0, min(500.0, abs(dx) * 2.4)))
+                    rise_px = 95.0 if is_probe else max(55.0, min(215.0, (self.floor_y() + self.sprite_px * 0.54) - float(tip_y)))
                     self.vy = -max(380.0, min(660.0, math.sqrt(2.0 * 2100.0 * rise_px)))
                     self._enter_clip(self._pick_valid("fall_air", "drag_dangle"), blend_duration=0.08)
             return None
@@ -850,6 +993,13 @@ class PetBehaviorController:
         fps = max(1.0, float(meta.get("fps", 12.0)))
         if self.state == "walk_loop" and self.wand_phase == "stalk_chase":
             fps *= self._play_speed_mult
+        elif self.wand_phase != "idle":
+            if self.state in ("sit_to_loaf", "loaf_to_sit"):
+                fps *= 2.50
+            elif self.state in ("sit_to_stand", "stand_to_sit"):
+                fps *= 1.65
+            elif self.state in ("bagel_to_sit", "belly_to_sit"):
+                fps *= 1.25
         mode = str(meta.get("loop_mode", "loop"))
 
         if fc <= 1:
@@ -860,6 +1010,8 @@ class PetBehaviorController:
             return False
 
         if self.state in SLEEP_STATES or self.state == "idle_sit":
+            if self._gaze_tracking_active():
+                return False
             if self.resting_still and not self.playing_fidget_cycle:
                 self.frame_index = 0
                 self.fidget_cooldown -= dt
@@ -892,8 +1044,9 @@ class PetBehaviorController:
         raw_frame = int(self.clip_time * fps)
 
         if mode == "once" or self.state in ONE_SHOT_ACTIONS:
-            if raw_frame >= fc:
-                self.frame_index = fc - 1
+            eff_fc = min(fc, 44) if (self.state == "sit_to_loaf" and self.wand_phase != "idle" and fc >= 48) else fc
+            if raw_frame >= eff_fc:
+                self.frame_index = eff_fc - 1
                 return True
             self.frame_index = raw_frame
             return False
