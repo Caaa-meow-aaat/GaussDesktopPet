@@ -44,7 +44,7 @@ class SpriteAnimationPack:
         self._clips: dict[str, AnimationClipMeta] = {}
         self._scaled_cache: OrderedDict[tuple[str, bool, int, float], list[QPixmap]] = OrderedDict()
         self._frame_counts: dict[str, int] = {}
-        self._max_cached_scaled = 2
+        self._max_cached_scaled = 3
         self.reload()
 
     def reload(self) -> None:

@@ -13,6 +13,7 @@ from PySide6.QtGui import (
     QCursor,
     QFont,
     QGuiApplication,
+    QImage,
     QPainter,
 )
 from PySide6.QtWidgets import QMenu, QWidget
@@ -78,6 +79,8 @@ class GaussPetWindow(QWidget):
         self._user_visible = bool(config.pet_enabled)
         self._wand = CatWandOverlay()
         self._esc_was_down = False
+        self._blend_buf_a: Optional[QImage] = None
+        self._blend_buf_b: Optional[QImage] = None
 
         self._press_global: Optional[QPoint] = None
         self._drag_offset: QPoint = QPoint(0, 0)
@@ -283,17 +286,40 @@ class GaussPetWindow(QWidget):
 
     # ---- Paint ----
 
+    def _ensure_blend_buffers(self, dpr: float) -> tuple[QImage, QImage]:
+        pw = max(1, int(round(self.width() * dpr)))
+        ph = max(1, int(round(self.height() * dpr)))
+        if (
+            self._blend_buf_a is None
+            or self._blend_buf_b is None
+            or self._blend_buf_a.width() != pw
+            or self._blend_buf_a.height() != ph
+        ):
+            self._blend_buf_a = QImage(pw, ph, QImage.Format.Format_ARGB32_Premultiplied)
+            self._blend_buf_b = QImage(pw, ph, QImage.Format.Format_ARGB32_Premultiplied)
+        self._blend_buf_a.setDevicePixelRatio(dpr)
+        self._blend_buf_b.setDevicePixelRatio(dpr)
+        return self._blend_buf_a, self._blend_buf_b
+
     def paintEvent(self, event) -> None:  # noqa: ANN001
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         sx, sy, bob_y = self.behavior.current_scale_factors()
+        pitch_deg = self.behavior.current_pitch_deg()
         dpr = max(1.0, float(self.devicePixelRatioF()))
         cx = self.width() / 2.0
         by = self.height() - 4.0
+        py_rot = self.height() * (155.0 / 260.0)
 
-        def _draw_clip(clip_name: str, frame_idx: int, opacity: float, facing_right: bool) -> None:
+        def _draw_clip_on(
+            painter: QPainter,
+            clip_name: str,
+            frame_idx: int,
+            facing_right: bool,
+            rot_deg: float = 0.0,
+        ) -> None:
             pix = self.pack.get_pixmap(
                 clip_name=clip_name,
                 frame_index=frame_idx,
@@ -303,26 +329,84 @@ class GaussPetWindow(QWidget):
             )
             if pix is None:
                 return
-            p.save()
-            p.setOpacity(opacity)
-            p.translate(cx, by + bob_y)
-            p.scale(sx, sy)
-            p.translate(-cx, -by)
-            p.drawPixmap(0, 0, self.width(), self.height(), pix)
-            p.restore()
+            painter.save()
+            if abs(rot_deg) > 0.2:
+                painter.translate(cx, py_rot)
+                painter.rotate(rot_deg)
+                painter.translate(-cx, -py_rot)
+            painter.translate(cx, by + bob_y)
+            painter.scale(sx, sy)
+            painter.translate(-cx, -by)
+            painter.drawPixmap(0, 0, self.width(), self.height(), pix)
+            painter.restore()
 
         if self.behavior.prev_state and self.behavior.state_fade < 1.0:
             f = max(0.0, min(1.0, self.behavior.state_fade))
             eased = f * f * (3.0 - 2.0 * f)
-            _draw_clip(
-                self.behavior.prev_state,
-                self.behavior.prev_frame_index,
-                1.0 - eased,
-                self.behavior.prev_facing_right,
-            )
-            _draw_clip(self.behavior.state, self.behavior.frame_index, eased, self.behavior.facing_right)
+            a_cur = max(0, min(255, int(round(eased * 255.0))))
+            a_prev = 255 - a_cur
+            if a_prev <= 0:
+                _draw_clip_on(
+                    p,
+                    self.behavior.render_clip_name,
+                    self.behavior.frame_index,
+                    self.behavior.facing_right,
+                    rot_deg=pitch_deg,
+                )
+            elif a_cur <= 0:
+                _draw_clip_on(
+                    p,
+                    self.behavior.prev_state,
+                    self.behavior.prev_frame_index,
+                    self.behavior.prev_facing_right,
+                    rot_deg=0.0,
+                )
+            else:
+                buf_a, buf_b = self._ensure_blend_buffers(dpr)
+                buf_a.fill(0)
+                pa = QPainter(buf_a)
+                pa.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                pa.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                _draw_clip_on(
+                    pa,
+                    self.behavior.prev_state,
+                    self.behavior.prev_frame_index,
+                    self.behavior.prev_facing_right,
+                    rot_deg=0.0,
+                )
+                pa.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+                pa.fillRect(0, 0, self.width() + 2, self.height() + 2, QColor(0, 0, 0, a_prev))
+                pa.end()
+
+                buf_b.fill(0)
+                pb = QPainter(buf_b)
+                pb.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+                pb.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+                _draw_clip_on(
+                    pb,
+                    self.behavior.render_clip_name,
+                    self.behavior.frame_index,
+                    self.behavior.facing_right,
+                    rot_deg=pitch_deg,
+                )
+                pb.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+                pb.fillRect(0, 0, self.width() + 2, self.height() + 2, QColor(0, 0, 0, a_cur))
+                pb.end()
+
+                pm = QPainter(buf_a)
+                pm.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
+                pm.drawImage(0, 0, buf_b)
+                pm.end()
+
+                p.drawImage(0, 0, buf_a)
         else:
-            _draw_clip(self.behavior.state, self.behavior.frame_index, 1.0, self.behavior.facing_right)
+            _draw_clip_on(
+                p,
+                self.behavior.render_clip_name,
+                self.behavior.frame_index,
+                self.behavior.facing_right,
+                rot_deg=pitch_deg,
+            )
 
         for pt in self.behavior.particles:
             ratio = pt.age / max(0.01, pt.lifetime)

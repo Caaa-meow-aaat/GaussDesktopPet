@@ -108,8 +108,10 @@ class CatWandOverlay(QWidget):
         if self._bat_flash > 0.0:
             self._bat_flash = max(0.0, self._bat_flash - dt)
 
-        target_x = self._cursor_x
-        target_y = self._cursor_y + self.STRING_LEN
+        tip_ax = self._cursor_x - 8.0
+        tip_ay = self._cursor_y + 6.0
+        target_x = tip_ax
+        target_y = tip_ay + self.STRING_LEN
         stiffness = 78.0
         damping = 5.8
         ax = -(self._bob_x - target_x) * stiffness - self._bob_vx * damping
@@ -120,14 +122,14 @@ class CatWandOverlay(QWidget):
         self._bob_x += self._bob_vx * dt
         self._bob_y += self._bob_vy * dt
 
-        rx = self._bob_x - self._cursor_x
-        ry = self._bob_y - self._cursor_y
+        rx = self._bob_x - tip_ax
+        ry = self._bob_y - tip_ay
         dist = math.hypot(rx, ry)
         max_len = 86.0
         if dist > max_len and dist > 1e-3:
             scale = max_len / dist
-            self._bob_x = self._cursor_x + rx * scale
-            self._bob_y = self._cursor_y + ry * scale
+            self._bob_x = tip_ax + rx * scale
+            self._bob_y = tip_ay + ry * scale
 
         nx = int(round(self._cursor_x - self.ANCHOR_X))
         ny = int(round(self._cursor_y - self.ANCHOR_Y))
@@ -143,13 +145,14 @@ class CatWandOverlay(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         ax, ay = self.ANCHOR_X, self.ANCHOR_Y
+        tip_ax, tip_ay = ax - 8.0, ay + 6.0
         bx = self.ANCHOR_X + (self._bob_x - self._cursor_x)
         by = self.ANCHOR_Y + (self._bob_y - self._cursor_y)
 
-        mid_x = 0.5 * (ax + bx) - (bx - ax) * 0.12
-        mid_y = 0.5 * (ay + by) + 10.0
+        mid_x = 0.5 * (tip_ax + bx) - (bx - tip_ax) * 0.12
+        mid_y = 0.5 * (tip_ay + by) + 10.0
         string_path = QPainterPath()
-        string_path.moveTo(ax, ay)
+        string_path.moveTo(tip_ax, tip_ay)
         string_path.quadTo(mid_x, mid_y, bx, by)
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(QPen(QColor(42, 36, 32, 125), 2.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -158,11 +161,11 @@ class CatWandOverlay(QWidget):
         p.drawPath(string_path)
 
         p.setPen(QPen(QColor("#8B5A2B"), 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawLine(QPointF(ax + 44.0, ay - 36.0), QPointF(ax, ay))
+        p.drawLine(QPointF(ax + 48.0, ay - 34.0), QPointF(tip_ax, tip_ay))
         p.setPen(QPen(QColor("#D4A373"), 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-        p.drawLine(QPointF(ax + 42.0, ay - 35.0), QPointF(ax + 3.0, ay - 2.5))
+        p.drawLine(QPointF(ax + 46.0, ay - 33.0), QPointF(tip_ax + 3.0, tip_ay - 2.0))
 
-        angle_rad = math.atan2(by - ay, bx - ax)
+        angle_rad = math.atan2(by - tip_ay, bx - tip_ax)
         angle_deg = math.degrees(angle_rad) - 90.0
 
         p.save()
