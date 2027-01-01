@@ -10,6 +10,7 @@ from PySide6.QtGui import (
     QAction,
     QActionGroup,
     QColor,
+    QCursor,
     QFont,
     QGuiApplication,
     QPainter,
@@ -18,6 +19,7 @@ from PySide6.QtWidgets import QMenu, QWidget
 
 from .animation_pack import SpriteAnimationPack
 from .autostart import is_autostart_enabled, set_autostart_enabled
+from .cat_wand import CatWandOverlay, is_escape_key_pressed
 from .config import PetConfig
 from .pet_behavior import PET_SIZE_MAP, Bounds, PetBehaviorController
 from .win_window import (
@@ -74,6 +76,8 @@ class GaussPetWindow(QWidget):
         self._perch_hwnd: Optional[int] = None
         self._hidden_for_fullscreen = False
         self._user_visible = bool(config.pet_enabled)
+        self._wand = CatWandOverlay()
+        self._esc_was_down = False
 
         self._press_global: Optional[QPoint] = None
         self._drag_offset: QPoint = QPoint(0, 0)
@@ -114,7 +118,13 @@ class GaussPetWindow(QWidget):
         return Bounds(avail.left(), avail.top(), avail.right() + 1, avail.bottom() + 1)
 
     def _ignored_hwnds(self) -> list[int]:
-        return [int(self.winId())]
+        hwnds = [int(self.winId())]
+        if self._wand.active:
+            try:
+                hwnds.append(int(self._wand.winId()))
+            except Exception:
+                pass
+        return hwnds
 
     def _apply_click_through(self, enabled: bool) -> None:
         set_click_through(int(self.winId()), enabled)
@@ -130,9 +140,27 @@ class GaussPetWindow(QWidget):
             self._last_tick = time.monotonic()
             self._anim_timer.start()
         else:
+            if self._wand.active:
+                self.set_wand_active(False)
             self._anim_timer.stop()
             self.hide()
         self.config_changed.emit()
+
+    @property
+    def wand_active(self) -> bool:
+        return self._wand.active
+
+    def set_wand_active(self, active: bool) -> None:
+        want = bool(active)
+        if want and (not self._user_visible or self._hidden_for_fullscreen):
+            want = False
+        cpos = QCursor.pos()
+        self._wand.set_active(want, cpos.x(), cpos.y())
+        self.behavior.set_wand_active(want)
+        self._esc_was_down = is_escape_key_pressed() if want else False
+
+    def toggle_wand(self) -> None:
+        self.set_wand_active(not self._wand.active)
 
     def set_click_through_mode(self, enabled: bool) -> None:
         self._config.pet_click_through = bool(enabled)
@@ -174,6 +202,9 @@ class GaussPetWindow(QWidget):
         self.config_changed.emit()
 
     def shutdown(self) -> None:
+        if self._wand.active:
+            self.set_wand_active(False)
+        self._wand.close()
         self._anim_timer.stop()
         self._env_timer.stop()
         self._perch_timer.stop()
@@ -186,6 +217,19 @@ class GaussPetWindow(QWidget):
         now = time.monotonic()
         dt = now - self._last_tick
         self._last_tick = now
+
+        if self._wand.active:
+            esc_down = is_escape_key_pressed()
+            esc_triggered = esc_down and not self._esc_was_down
+            self._esc_was_down = esc_down
+            if esc_triggered or self.behavior._wand_idle_seconds >= 60.0:
+                self.set_wand_active(False)
+            else:
+                cpos = QCursor.pos()
+                tip_x, tip_y, speed = self._wand.step_physics(cpos.x(), cpos.y(), dt)
+                bat = self.behavior.update_wand(tip_x, tip_y, speed, dt)
+                if bat is not None:
+                    self._wand.apply_bat_impulse(bat[0], bat[1])
 
         self.behavior.step(dt)
         nx, ny = int(round(self.behavior.x)), int(round(self.behavior.y))
@@ -205,6 +249,8 @@ class GaussPetWindow(QWidget):
             fs = is_foreground_fullscreen(self._ignored_hwnds())
             if fs and not self._hidden_for_fullscreen:
                 self._hidden_for_fullscreen = True
+                if self._wand.active:
+                    self.set_wand_active(False)
                 self._anim_timer.stop()
                 self.hide()
             elif not fs and self._hidden_for_fullscreen:
@@ -326,6 +372,11 @@ class GaussPetWindow(QWidget):
         feed_act = QAction("投喂猫粮", menu)
         feed_act.triggered.connect(self.behavior.trigger_feed)
         menu.addAction(feed_act)
+
+        wand_act = QAction("收起逗猫棒（或按 Esc）" if self._wand.active else "拿出逗猫棒", menu)
+        wand_act.setEnabled(self._user_visible and not self._hidden_for_fullscreen)
+        wand_act.triggered.connect(self.toggle_wand)
+        menu.addAction(wand_act)
 
         size_menu = menu.addMenu("体型大小")
         size_group = QActionGroup(size_menu)

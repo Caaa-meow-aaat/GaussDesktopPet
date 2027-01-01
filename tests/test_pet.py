@@ -31,6 +31,9 @@ def _full_clip_specs() -> dict[str, dict]:
         "sit_to_bagel": {"frame_count": 64, "fps": 15.5, "loop_mode": "once", "facing": "left"},
         "bagel_loop": {"frame_count": 62, "fps": 9.0, "loop_mode": "loop", "facing": "left"},
         "bagel_to_sit": {"frame_count": 64, "fps": 15.5, "loop_mode": "once", "facing": "left"},
+        "sit_to_loaf": {"frame_count": 50, "fps": 14.5, "loop_mode": "once", "facing": "left"},
+        "loaf_loop": {"frame_count": 60, "fps": 9.0, "loop_mode": "loop", "facing": "left"},
+        "loaf_to_sit": {"frame_count": 50, "fps": 14.5, "loop_mode": "once", "facing": "left"},
         "sit_to_stand": {"frame_count": 53, "fps": 18.0, "loop_mode": "once", "facing": "left"},
         "walk_loop": {"frame_count": 30, "fps": 11.5, "loop_mode": "loop", "facing": "left"},
         "stand_to_sit": {"frame_count": 53, "fps": 18.0, "loop_mode": "once", "facing": "left"},
@@ -126,10 +129,11 @@ def test_feed_smoothly_finishes_with_groom_then_sit() -> None:
     ctrl = _make_controller()
     ctrl.trigger_feed()
     assert ctrl.state == "eat"
+    assert 14.0 <= ctrl.eat_remaining <= 18.0
     assert ctrl._fade_duration >= 0.40
     saw_groom = False
     saw_sit = False
-    for _ in range(180):
+    for _ in range(300):
         ctrl.step(0.1)
         if ctrl.state == "groom":
             saw_groom = True
@@ -206,4 +210,150 @@ def test_feline_circadian_clock_and_loaf_alert_rest() -> None:
     for _ in range(60):
         ctrl_pm.step(0.1)
     assert not any(p.kind == "zzz" for p in ctrl_pm.particles)
+
+
+def test_cat_wand_sleepy_vs_awake_rates_and_stare_duration() -> None:
+    specs = _full_clip_specs()
+    sleepy_pounce = 0
+    sleepy_ignore = 0
+    sleepy_watches: list[float] = []
+    awake_pounce = 0
+    awake_watches: list[float] = []
+
+    for seed in range(200):
+        cs = PetBehaviorController(specs, Bounds(0, 0, 1920, 1040), rng=random.Random(seed))
+        cs.request_state("bagel_loop", immediate=True)
+        cs.set_wand_active(True)
+        tx = cs.x + cs.sprite_px * 0.5 - 180.0
+        ty = cs.y + cs.sprite_px * 0.45
+        for _ in range(20):
+            cs.update_wand(tx, ty, 240.0, 0.05)
+            cs.step(0.05)
+            if cs.wand_phase == "sleepy_watch":
+                break
+        assert cs.wand_phase == "sleepy_watch"
+        sleepy_watches.append(cs._wand_watch_timer)
+        if cs._wand_will_pounce:
+            sleepy_pounce += 1
+        else:
+            sleepy_ignore += 1
+
+        saw_loaf = False
+        for _ in range(280):
+            cs.update_wand(tx, ty, 180.0, 0.05)
+            cs.step(0.05)
+            if cs.state == "loaf_loop":
+                saw_loaf = True
+            if cs.wand_phase != "sleepy_watch":
+                break
+        assert saw_loaf is True
+        if cs._wand_will_pounce:
+            assert cs.wand_phase in ("stalk_chase", "butt_wiggle", "pounce_arc")
+        else:
+            assert cs.wand_phase == "idle"
+            assert cs._wand_ignore_cooldown >= 25.0
+
+        ca = PetBehaviorController(specs, Bounds(0, 0, 1920, 1040), rng=random.Random(seed))
+        ca.request_state("idle_sit", immediate=True)
+        ca.set_wand_active(True)
+        for _ in range(20):
+            ca.update_wand(tx, ty, 240.0, 0.05)
+            ca.step(0.05)
+            if ca.wand_phase == "awake_watch":
+                break
+        assert ca.wand_phase == "awake_watch"
+        awake_watches.append(ca._wand_watch_timer)
+        if ca._wand_will_pounce:
+            awake_pounce += 1
+
+    assert 60 <= sleepy_ignore <= 105
+    assert 95 <= sleepy_pounce <= 140
+    assert 155 <= awake_pounce <= 195
+    assert awake_pounce > sleepy_pounce
+    assert sum(sleepy_watches) / len(sleepy_watches) > sum(awake_watches) / len(awake_watches) + 0.8
+
+
+def test_cat_wand_chase_butt_wiggle_pounce_bat_and_fatigue_rest() -> None:
+    ctrl = _make_controller()
+    ctrl.x = 1200.0
+    ctrl.y = ctrl.floor_y()
+    ctrl.request_state("idle_sit", immediate=True)
+    ctrl.set_wand_active(True)
+    base_walk = ctrl.walk_speed_px_per_sec()
+
+    saw_chase = False
+    saw_wiggle = False
+    saw_pounce = False
+    saw_bat = False
+    saw_land = False
+    pounce_count = 0
+    prev_phase = ctrl.wand_phase
+
+    for i in range(1800):
+        cat_cx = ctrl.x + ctrl.sprite_px * 0.5
+        if ctrl.wand_phase in ("idle", "awake_watch"):
+            tx = cat_cx - 320.0
+        elif ctrl.wand_phase == "stalk_chase":
+            tx = cat_cx - 120.0
+        else:
+            tx = ctrl.x + ctrl.sprite_px * (0.62 if ctrl.facing_right else 0.38)
+        ty = ctrl.floor_y() + ctrl.sprite_px * 0.42 + (12.0 if i % 2 == 0 else -12.0)
+
+        bat = ctrl.update_wand(tx, ty, 280.0, 0.03)
+        if bat is not None:
+            saw_bat = True
+            assert abs(bat[0]) > 100.0
+            assert bat[1] < -100.0
+
+        if ctrl.wand_phase == "stalk_chase":
+            saw_chase = True
+            assert ctrl.walk_speed_px_per_sec() > base_walk * 1.4
+        elif ctrl.wand_phase == "butt_wiggle":
+            saw_wiggle = True
+            sx, sy, bob_y = ctrl.current_scale_factors()
+            assert sy < 0.97 and bob_y >= 1.5 and 0.95 <= sx <= 1.05
+        elif ctrl.wand_phase == "pounce_arc":
+            saw_pounce = True
+            if prev_phase != "pounce_arc":
+                pounce_count += 1
+        prev_phase = ctrl.wand_phase
+
+        ctrl.step(0.03)
+        if ctrl.state == "land_to_sit":
+            saw_land = True
+        if ctrl.tired_cooldown > 0.0 and ctrl.wand_phase == "idle" and ctrl.y >= ctrl.floor_y() - 1.0:
+            break
+
+    assert saw_chase is True
+    assert saw_wiggle is True
+    assert saw_pounce is True
+    assert saw_bat is True
+    assert saw_land is True
+    assert 3 <= pounce_count <= 6
+    assert 85.0 <= ctrl.tired_cooldown <= 150.0
+    assert ctrl.play_stamina <= 0.25
+
+    for _ in range(60):
+        ctrl.update_wand(ctrl.x + 80.0, ctrl.y + 80.0, 350.0, 0.05)
+        ctrl.step(0.05)
+    assert ctrl.wand_phase == "idle"
+
+
+def test_cat_wand_stow_mid_pounce_hands_off_to_gravity() -> None:
+    ctrl = _make_controller()
+    fy = ctrl.floor_y()
+    ctrl.y = fy - 120.0
+    ctrl.wand_active = True
+    ctrl.wand_phase = "pounce_arc"
+    ctrl.vx = -220.0
+    ctrl.vy = -120.0
+
+    ctrl.set_wand_active(False)
+    assert ctrl.wand_phase == "idle"
+    assert ctrl.falling is True
+
+    for _ in range(120):
+        ctrl.step(0.03)
+    assert ctrl.falling is False
+    assert ctrl.y == pytest.approx(fy)
 
