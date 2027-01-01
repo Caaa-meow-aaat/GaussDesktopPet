@@ -1,5 +1,5 @@
 {
-  "version": 6,
+  "version": 8,
   "canvas_size": 260,
   "clips": {
     "idle_sit": {
@@ -207,6 +207,63 @@
       "facing": "left",
       "label_zh": "凌空扑咬",
       "frame_count": 54,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "watch_up": {
+      "file": "watch_up.webp",
+      "fps": 12.0,
+      "loop_mode": "loop",
+      "facing": "left",
+      "label_zh": "仰头观察追踪",
+      "frame_count": 108,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "sit_to_ambush": {
+      "file": "sit_to_ambush.webp",
+      "fps": 22.0,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "贴地伏击蹲",
+      "frame_count": 56,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "ambush_to_sit": {
+      "reverse_of": "sit_to_ambush",
+      "fps": 22.0,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "伏击起身坐好"
+    },
+    "ambush_loop": {
+      "file": "ambush_loop.webp",
+      "fps": 9.0,
+      "loop_mode": "pingpong",
+      "facing": "left",
+      "label_zh": "贴地伏击盯梢",
+      "frame_count": 37,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "ambush_pounce": {
+      "file": "ambush_pounce.webp",
+      "fps": 30.0,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "伏击凌空扑咬",
+      "frame_count": 77,
+      "bg_mode": "blue",
+      "edge_warnings": 0
+    },
+    "paw_swat": {
+      "file": "paw_swat.webp",
+      "fps": 24.0,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "抬爪连拍",
+      "frame_count": 67,
       "bg_mode": "blue",
       "edge_warnings": 0
     }

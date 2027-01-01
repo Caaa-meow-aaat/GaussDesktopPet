@@ -164,13 +164,19 @@ def test_config_roundtrip_and_autostart_registry(tmp_path: Path) -> None:
         set_autostart_enabled(False, value_name=test_val)
 
 
-def test_bundled_22_clip_pack_clean_and_metadata_free() -> None:
+def test_bundled_28_clip_pack_clean_and_metadata_free() -> None:
     pack = SpriteAnimationPack(v2_dir=PET_V2_DIR)
-    assert len(pack.clip_names) == 22
+    assert len(pack.clip_names) == 28
     for cname in (
         "idle_sit",
         "eat",
         "pounce",
+        "watch_up",
+        "sit_to_ambush",
+        "ambush_loop",
+        "ambush_to_sit",
+        "ambush_pounce",
+        "paw_swat",
         "loaf_loop",
         "sit_to_loaf",
         "loaf_to_sit",
@@ -526,4 +532,84 @@ def test_cat_wand_stow_mid_pounce_hands_off_to_gravity() -> None:
         ctrl.step(0.03)
     assert ctrl.falling is False
     assert ctrl.y == pytest.approx(fy)
+
+
+def test_v8_real_gauss_observe_ambush_pounce_paw_swat_zero_loaf() -> None:
+    specs = dict(_full_clip_specs())
+    specs["watch_up"] = {"frame_count": 108, "fps": 12.0, "loop_mode": "loop", "facing": "left"}
+    specs["sit_to_ambush"] = {"frame_count": 56, "fps": 22.0, "loop_mode": "once", "facing": "left"}
+    specs["ambush_loop"] = {"frame_count": 37, "fps": 9.0, "loop_mode": "pingpong", "facing": "left"}
+    specs["ambush_to_sit"] = {"frame_count": 56, "fps": 22.0, "loop_mode": "once", "facing": "left"}
+    specs["ambush_pounce"] = {"frame_count": 77, "fps": 30.0, "loop_mode": "once", "facing": "left"}
+    specs["paw_swat"] = {"frame_count": 67, "fps": 24.0, "loop_mode": "once", "facing": "left"}
+
+    c_watch = PetBehaviorController(specs, Bounds(0, 0, 1920, 1040), rng=random.Random(7))
+    c_watch.x = 900.0
+    c_watch.y = c_watch.floor_y()
+    c_watch.facing_right = False
+    c_watch.request_state("idle_sit", immediate=True)
+    c_watch.set_wand_active(True)
+    x0 = c_watch.x
+    for _ in range(15):
+        c_watch.update_wand(x0 + 130.0, c_watch.y + 40.0, 220.0, 0.05)
+        c_watch.step(0.05)
+    assert c_watch.wand_phase == "awake_watch" and c_watch.state == "watch_up"
+    c_watch._wand_watch_timer = 15.0
+
+    cx = c_watch.x + c_watch.sprite_px * 0.50
+    cy = c_watch.y + c_watch.sprite_px * 0.66
+    for _ in range(35):
+        c_watch.update_wand(cx, cy - 220.0, 150.0, 0.05)
+        c_watch.step(0.05)
+        assert c_watch.x == pytest.approx(x0) and c_watch.facing_right is False
+    assert 40 <= c_watch.frame_index <= 60
+    for _ in range(35):
+        c_watch.update_wand(cx + 380.0, cy, 150.0, 0.05)
+        c_watch.step(0.05)
+    assert c_watch.frame_index >= 75
+
+    ctrl = _make_controller(specs=specs)
+    fy = ctrl.floor_y()
+    ctrl.x = 1200.0
+    ctrl.y = fy
+    ctrl.facing_right = False
+    ctrl.request_state("idle_sit", immediate=True)
+    ctrl.set_wand_active(True)
+
+    seen_states: set[str] = set()
+    swat_bats = 0
+    pounce_bats = 0
+    for i in range(2800):
+        tx = ctrl.x + ctrl.sprite_px * (0.72 if ctrl.facing_right else 0.28) - (100.0 if ctrl.wand_phase in ("idle", "awake_watch", "ambush_hold") else 0.0)
+        ty = fy + ctrl.sprite_px * 0.36 + (10.0 if i % 2 == 0 else -10.0)
+        bat = ctrl.update_wand(tx, ty, 240.0, 0.03)
+        if bat is not None:
+            if ctrl.state == "paw_swat":
+                swat_bats += 1
+            else:
+                pounce_bats += 1
+        ctrl.step(0.03)
+        seen_states.add(ctrl.state)
+        if "paw_swat" in seen_states and swat_bats >= 1:
+            break
+
+    assert "watch_up" in seen_states
+    assert "sit_to_ambush" in seen_states
+    assert "ambush_loop" in seen_states
+    assert "ambush_pounce" in seen_states
+    assert "paw_swat" in seen_states
+    assert "loaf_loop" not in seen_states
+    assert "sit_to_loaf" not in seen_states
+    assert "land_to_sit" not in seen_states
+    assert pounce_bats >= 1 and swat_bats >= 1
+
+
+def test_lively_idle_and_sleep_fidget_intervals() -> None:
+    ctrl = _make_controller()
+    ctrl.request_state("idle_sit", immediate=True)
+    assert ctrl.fidget_cooldown <= 10.5
+    ctrl.request_state("loaf_loop", immediate=True)
+    assert ctrl.fidget_cooldown <= 15.5
+    ctrl.request_state("bagel_loop", immediate=True)
+    assert ctrl.fidget_cooldown <= 30.5
 
