@@ -643,7 +643,7 @@ class PetBehaviorController:
         self._play_speed_mult = 1.0
         is_probe = abs(dx) > 260.0
         self._pounce_is_probe = is_probe
-        stamina_cost = self.rng.uniform(0.11, 0.14) if is_probe else self.rng.uniform(0.16, 0.20)
+        stamina_cost = self.rng.uniform(0.045, 0.060) if is_probe else self.rng.uniform(0.065, 0.085)
         self.play_stamina = max(0.0, self.play_stamina - stamina_cost)
         self._transition_queue.clear()
 
@@ -674,7 +674,7 @@ class PetBehaviorController:
             self._swat_hit_1 = False
             self._swat_hit_2 = False
             self._play_speed_mult = 1.0
-            self.play_stamina = max(0.0, self.play_stamina - self.rng.uniform(0.13, 0.17))
+            self.play_stamina = max(0.0, self.play_stamina - self.rng.uniform(0.050, 0.070))
             self._transition_queue.clear()
             self._enter_clip("paw_swat", blend_duration=0.11)
             return
@@ -713,7 +713,7 @@ class PetBehaviorController:
         return max(0.0, min(1.0, (self.clip_time * fps) / float(fc - 1)))
 
     def _enter_tired_rest(self, after_landing: bool = False) -> None:
-        self.tired_cooldown = self.rng.uniform(90.0, 150.0)
+        self.tired_cooldown = self.rng.uniform(45.0, 75.0)
         self.wand_phase = "idle"
         self._play_speed_mult = 1.0
         self._wand_interest = 0.0
@@ -877,7 +877,7 @@ class PetBehaviorController:
             return None
 
         if self.wand_phase == "stalk_chase":
-            self.play_stamina = max(0.0, self.play_stamina - 0.020 * dt)
+            self.play_stamina = max(0.0, self.play_stamina - 0.010 * dt)
             if self.play_stamina <= 0.14:
                 self._enter_tired_rest(after_landing=False)
                 return None
@@ -955,7 +955,7 @@ class PetBehaviorController:
                 self._play_speed_mult = 1.0
                 is_probe = abs(dx) > 260.0
                 self._pounce_is_probe = is_probe
-                stamina_cost = self.rng.uniform(0.11, 0.14) if is_probe else self.rng.uniform(0.17, 0.21)
+                stamina_cost = self.rng.uniform(0.045, 0.060) if is_probe else self.rng.uniform(0.065, 0.085)
                 self.play_stamina = max(0.0, self.play_stamina - stamina_cost)
                 self._transition_queue.clear()
 
@@ -1267,7 +1267,7 @@ class PetBehaviorController:
             self._wand_flip_cooldown = max(0.0, self._wand_flip_cooldown - dt)
 
         if self.wand_phase in ("idle", "sleepy_watch", "awake_watch"):
-            self.play_stamina = min(1.0, self.play_stamina + 0.009 * dt)
+            self.play_stamina = min(1.0, self.play_stamina + 0.016 * dt)
 
         if self.feed_bowl_remaining > 0.0:
             self.feed_bowl_remaining = max(0.0, self.feed_bowl_remaining - dt)

@@ -283,7 +283,7 @@ def test_cat_wand_chase_butt_wiggle_pounce_bat_and_fatigue_rest() -> None:
     pounce_count = 0
     prev_phase = ctrl.wand_phase
 
-    for i in range(2800):
+    for i in range(6000):
         cat_cx = ctrl.x + ctrl.sprite_px * 0.5
         if ctrl.wand_phase in ("idle", "awake_watch"):
             tx = max(100.0, cat_cx - 900.0)
@@ -326,8 +326,8 @@ def test_cat_wand_chase_butt_wiggle_pounce_bat_and_fatigue_rest() -> None:
     assert saw_pounce is True
     assert saw_bat is True
     assert saw_land is True
-    assert 3 <= pounce_count <= 9
-    assert 85.0 <= ctrl.tired_cooldown <= 150.0
+    assert 9 <= pounce_count <= 20
+    assert 40.0 <= ctrl.tired_cooldown <= 80.0
     assert ctrl.play_stamina <= 0.25
 
     for _ in range(60):
@@ -354,7 +354,7 @@ def test_cat_wand_real_pounce_clip_synchronized_arc_and_zero_double_land() -> No
     pounce_count = 0
     prev_state = ctrl.state
 
-    for i in range(4200):
+    for i in range(8000):
         cat_cx = ctrl.x + ctrl.sprite_px * 0.5
         if ctrl.wand_phase in ("idle", "awake_watch"):
             tx = cat_cx - 320.0
@@ -394,8 +394,8 @@ def test_cat_wand_real_pounce_clip_synchronized_arc_and_zero_double_land() -> No
     assert saw_bat is True
     assert saw_land_to_sit is False
     assert saw_smooth_end_blend is True
-    assert 3 <= pounce_count <= 9
-    assert 85.0 <= ctrl.tired_cooldown <= 150.0
+    assert 9 <= pounce_count <= 20
+    assert 40.0 <= ctrl.tired_cooldown <= 80.0
 
 
 def test_cat_wand_live_eye_ear_gaze_tracking_without_body_movement() -> None:
