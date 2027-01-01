@@ -199,6 +199,16 @@
       "loop_mode": "once",
       "facing": "left",
       "label_zh": "起身坐好"
+    },
+    "pounce": {
+      "file": "pounce.webp",
+      "fps": 26.0,
+      "loop_mode": "once",
+      "facing": "left",
+      "label_zh": "凌空扑咬",
+      "frame_count": 54,
+      "bg_mode": "blue",
+      "edge_warnings": 0
     }
   }
 }
