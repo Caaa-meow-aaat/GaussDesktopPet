@@ -823,10 +823,8 @@ class PetBehaviorController:
                 if self.state in DEEP_SLEEP_STATES:
                     self._face_wand_smoothly(dx, deadzone=42.0, blend=False)
                     self.wand_phase = "sleepy_watch"
-                    self._wand_will_pounce = self.rng.random() >= 0.40
-                    self._wand_watch_timer = (
-                        self.rng.uniform(4.2, 6.4) if self._wand_will_pounce else self.rng.uniform(3.0, 4.4)
-                    )
+                    self._wand_will_pounce = True
+                    self._wand_watch_timer = self.rng.uniform(3.8, 5.6)
                     if has_watch_up:
                         self.request_state("watch_up")
                     else:
@@ -834,10 +832,8 @@ class PetBehaviorController:
                         self.request_state(watch_pose)
                 else:
                     self.wand_phase = "awake_watch"
-                    self._wand_will_pounce = self.rng.random() < 0.88
-                    self._wand_watch_timer = (
-                        self.rng.uniform(2.6, 4.4) if self._wand_will_pounce else self.rng.uniform(1.8, 2.8)
-                    )
+                    self._wand_will_pounce = True
+                    self._wand_watch_timer = self.rng.uniform(2.2, 3.6)
                     if has_watch_up:
                         if self.state == "idle_sit":
                             self._enter_clip("watch_up", blend_duration=0.10)

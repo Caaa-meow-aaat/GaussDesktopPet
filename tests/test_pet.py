@@ -219,15 +219,12 @@ def test_feline_circadian_clock_and_loaf_alert_rest() -> None:
     assert not any(p.kind == "zzz" for p in ctrl_pm.particles)
 
 
-def test_cat_wand_sleepy_vs_awake_rates_and_stare_duration() -> None:
+def test_cat_wand_always_engages_with_longer_sleepy_observe_than_awake() -> None:
     specs = _full_clip_specs()
-    sleepy_pounce = 0
-    sleepy_ignore = 0
     sleepy_watches: list[float] = []
-    awake_pounce = 0
     awake_watches: list[float] = []
 
-    for seed in range(200):
+    for seed in range(60):
         cs = PetBehaviorController(specs, Bounds(0, 0, 1920, 1040), rng=random.Random(seed))
         cs.request_state("bagel_loop", immediate=True)
         cs.set_wand_active(True)
@@ -239,14 +236,11 @@ def test_cat_wand_sleepy_vs_awake_rates_and_stare_duration() -> None:
             if cs.wand_phase == "sleepy_watch":
                 break
         assert cs.wand_phase == "sleepy_watch"
+        assert cs._wand_will_pounce is True
         sleepy_watches.append(cs._wand_watch_timer)
-        if cs._wand_will_pounce:
-            sleepy_pounce += 1
-        else:
-            sleepy_ignore += 1
 
         saw_loaf = False
-        for _ in range(280):
+        for _ in range(300):
             cs.update_wand(tx, ty, 180.0, 0.05)
             cs.step(0.05)
             if cs.state == "loaf_loop":
@@ -254,11 +248,7 @@ def test_cat_wand_sleepy_vs_awake_rates_and_stare_duration() -> None:
             if cs.wand_phase != "sleepy_watch":
                 break
         assert saw_loaf is True
-        if cs._wand_will_pounce:
-            assert cs.wand_phase in ("stalk_chase", "probing_watch", "butt_wiggle", "pounce_arc")
-        else:
-            assert cs.wand_phase == "idle"
-            assert cs._wand_ignore_cooldown >= 20.0
+        assert cs.wand_phase in ("stalk_chase", "probing_watch", "ambush_hold", "butt_wiggle", "pounce_arc")
 
         ca = PetBehaviorController(specs, Bounds(0, 0, 1920, 1040), rng=random.Random(seed))
         ca.request_state("idle_sit", immediate=True)
@@ -269,15 +259,10 @@ def test_cat_wand_sleepy_vs_awake_rates_and_stare_duration() -> None:
             if ca.wand_phase == "awake_watch":
                 break
         assert ca.wand_phase == "awake_watch"
+        assert ca._wand_will_pounce is True
         awake_watches.append(ca._wand_watch_timer)
-        if ca._wand_will_pounce:
-            awake_pounce += 1
 
-    assert 60 <= sleepy_ignore <= 105
-    assert 95 <= sleepy_pounce <= 140
-    assert 155 <= awake_pounce <= 195
-    assert awake_pounce > sleepy_pounce
-    assert sum(sleepy_watches) / len(sleepy_watches) > sum(awake_watches) / len(awake_watches) + 0.8
+    assert sum(sleepy_watches) / len(sleepy_watches) > sum(awake_watches) / len(awake_watches) + 1.0
 
 
 def test_cat_wand_chase_butt_wiggle_pounce_bat_and_fatigue_rest() -> None:
